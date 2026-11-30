@@ -128,17 +128,73 @@ def opus():
     return json.loads((FIXTURES / "claude-opus-5-5.r8_shogun_rust.20261120T140449Z.json").read_text())
 
 
-def test_mirror_footer_and_several_attempts():
+def test_several_attempts_share_a_row():
     first = opus()
     second = {**first, "run_id": "20261201T000000Z", "created_at": first["created_at"] + 1,
-              "passed": False, "latency_s": 600.0, "mirror": True}
+              "passed": False, "latency_s": 600.0}
     md = lb.render([second, first])
-    assert "Nexus mirror on" in md
     [row] = table_rows(md)
     # the row shows the first attempt; Pass@ and TTFS cover both
     assert row[3] == "pass" and row[6] == "154.0" and row[7] == "154.0"
     assert row[8:11] == ["0%", "0%", "50%"]
     assert "one attempt per row" not in md
+
+
+# ---------------------------------- final review I2: non-standard runs apart ---
+def main_table(md):
+    return table_rows(md.split(lb.NONSTANDARD_TITLE)[0])
+
+
+def second_table(md):
+    assert lb.NONSTANDARD_TITLE in md
+    return table_rows(md.split(lb.NONSTANDARD_TITLE)[1])
+
+
+def test_short_cap_run_is_not_ranked_and_listed_apart():
+    first = opus()
+    # an earlier, short test run of the same model and thinking that "passed"
+    smoke = {**first, "run_id": "20261101T000000Z", "created_at": first["created_at"] - 86400,
+             "time_limit_s": 1200, "passed": False, "latency_s": 1200.0,
+             "checks": {**first["checks"], "crud": False}, "hidden_passed": 100}
+    recs = records() + [smoke]
+    assert [r.cells(i) for i, r in enumerate(lb.rows(recs), 1)] == \
+        [r.cells(i) for i, r in enumerate(lb.rows(records()), 1)]
+    md = lb.render(recs)
+    assert SLIDE_65 in md and main_table(md) == SLIDE_ROWS
+    [row] = second_table(md)
+    assert row[:5] == ["Opus 5.5", "high", "20", "no", "fail: crud"]
+    assert row[6] == "100/490"
+    assert "one attempt per row · hidden tests v2 (490) · via LiteLLM" in md
+
+
+def test_mirror_run_is_not_ranked_and_listed_apart():
+    first = opus()
+    mirror = {**first, "run_id": "20261201T000000Z", "created_at": first["created_at"] + 1,
+              "passed": False, "latency_s": 600.0, "mirror": True}
+    md = lb.render(records() + [mirror])
+    assert SLIDE_65 in md and main_table(md) == SLIDE_ROWS
+    [row] = second_table(md)
+    assert row[:5] == ["Opus 5.5", "high", "480", "yes", "fail"]
+    # the ranked table's footer never claims the mirror (M6)
+    ranked_part = md.split(lb.NONSTANDARD_TITLE)[0]
+    assert "mirror" not in ranked_part.lower()
+    assert lb.nonstandard_rows(records() + [mirror])[0].attempts == 1
+
+
+def test_only_nonstandard_runs():
+    rec = {**opus(), "time_limit_s": 600}
+    md = lb.render([rec])
+    assert main_table(md) == []
+    assert "no standard (8 h, no mirror) attempts ranked yet" in md
+    [row] = second_table(md)
+    assert row[2:4] == ["10", "no"]
+
+
+def test_old_records_without_a_time_limit_count_as_standard():
+    rec = opus()
+    del rec["time_limit_s"]
+    rec.pop("mirror", None)
+    assert len(lb.rows([rec])) == 1 and lb.nonstandard_rows([rec]) == []
 
 
 def test_token_and_time_formats():

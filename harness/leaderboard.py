@@ -1,8 +1,14 @@
 """harness/leaderboard.py — the r8 ranking in slide 65's format.
 
-One row per (model, thinking level). The row shows the group's first attempt
-(slide 65 ranks each model's first attempt); Pass@T and TTFS are computed over
-all the group's attempts. Infra errors (ok=false) are left out.
+One row per (model, thinking level, time limit, mirror). The row shows the
+group's first attempt (slide 65 ranks each model's first attempt); Pass@T and
+TTFS are computed over all the group's attempts. Infra errors (ok=false) are
+left out.
+
+Only attempts run by slide 65's rules (the 8 h cap, no Nexus mirror) are
+ranked. Any other cap (a short test run) or a mirror run goes in a second,
+unranked table below, "Non-standard runs", whose rows show the cap in minutes
+and the mirror flag: such a run never becomes, or changes, a ranked row.
 
 - Rank: passed first, then share of the 9 checks, then hidden tests passed,
   then time, then cost.
@@ -33,6 +39,9 @@ PASS_AT_S = (3600, 7200, 14400)
 HIDDEN_SUITE = "hidden tests v2 (490)"
 ROUTE = "via LiteLLM"
 RECORD_GLOB = "*.r8_shogun_rust.*.json"
+STANDARD_TIME_LIMIT_S = 28800            # slide 65's cap
+NONSTANDARD_TITLE = ("Non-standard runs (time limit or mirror differs from the slide-65 rules)")
+NONSTANDARD_COLUMNS = ["Model", "Thinking", "Cap (min)", "Mirror", *COLUMNS[3:]]
 
 
 def result_label(checks: dict[str, bool], passed: bool) -> str:
@@ -97,12 +106,21 @@ class Row:
     cost: str
     attempts: int = 1
     snapshots: str = ""
+    time_limit_s: int = STANDARD_TIME_LIMIT_S
+    mirror: bool = False
     sort_key: tuple = field(default=(), repr=False)
 
+    def _stats(self) -> list[str]:
+        return [self.result, self.checks_passed, self.hidden, self.time, self.ttfs,
+                self.pass_1h, self.pass_2h, self.pass_4h, self.input, self.output, self.turns,
+                self.cost]
+
     def cells(self, rank: int) -> list[str]:
-        return [str(rank), self.model, self.thinking, self.result, self.checks_passed,
-                self.hidden, self.time, self.ttfs, self.pass_1h, self.pass_2h, self.pass_4h,
-                self.input, self.output, self.turns, self.cost]
+        return [str(rank), self.model, self.thinking, *self._stats()]
+
+    def nonstandard_cells(self) -> list[str]:
+        return [self.model, self.thinking, f"{self.time_limit_s / 60:g}",
+                "yes" if self.mirror else "no", *self._stats()]
 
 
 def _snapshots(rec: dict) -> str:
@@ -145,41 +163,85 @@ def _row(group: list[dict]) -> Row:
         cost=f"${cost:.2f}" if cost is not None else "n/a",
         attempts=len(group),
         snapshots=_snapshots(first),
+        time_limit_s=_time_limit(first), mirror=bool(first.get("mirror")),
         sort_key=(not passed, -share, -(hp if isinstance(hp, int) else -1), latency,
                   cost if cost is not None else float("inf")),
     )
 
 
-def rows(records: list[dict]) -> list[Row]:
-    """One row per (model_name, thinking), ok and scored records only, in rank order."""
-    groups: dict[tuple[str, str], list[dict]] = {}
+def _time_limit(rec: dict) -> int:
+    value = rec.get("time_limit_s")
+    return int(value) if isinstance(value, (int, float)) else STANDARD_TIME_LIMIT_S
+
+
+def is_standard(rec: dict) -> bool:
+    """Run by slide 65's rules: the 8 h cap and no Nexus mirror."""
+    return _time_limit(rec) == STANDARD_TIME_LIMIT_S and not rec.get("mirror")
+
+
+def _groups(records: list[dict], standard: bool) -> list[Row]:
+    groups: dict[tuple, list[dict]] = {}
     for rec in records:
         if not rec.get("ok") or rec.get("passed") is None:     # infra or never scored
             continue
+        if is_standard(rec) != standard:
+            continue
         name = str(rec.get("model_name") or rec.get("model_slug") or "?")
-        groups.setdefault((name, thinking(rec)), []).append(rec)
+        key = (name, thinking(rec), _time_limit(rec), bool(rec.get("mirror")))
+        groups.setdefault(key, []).append(rec)
     return sorted((_row(g) for g in groups.values()), key=lambda r: r.sort_key)
+
+
+def rows(records: list[dict]) -> list[Row]:
+    """The ranked table: one row per (model_name, thinking), ok and scored
+    records run by slide 65's rules only, in rank order."""
+    return _groups(records, standard=True)
+
+
+def nonstandard_rows(records: list[dict]) -> list[Row]:
+    """One row per (model_name, thinking, time limit, mirror) for every other
+    ok and scored record (a short test cap, a mirror run): never ranked."""
+    return _groups(records, standard=False)
 
 
 def footer(records: list[dict], table: list[Row]) -> str:
     per_row = ("one attempt per row" if all(r.attempts == 1 for r in table)
                else "first attempt per row; Pass@ and TTFS over all attempts")
-    text = f"{per_row} · {HIDDEN_SUITE} · {ROUTE}"
-    if any(rec.get("mirror") for rec in records if rec.get("ok")):
-        text += " · Nexus mirror on"
-    return text
+    return f"{per_row} · {HIDDEN_SUITE} · {ROUTE}"
+
+
+def _snapshot_lines(table: list[Row], nonstandard: bool = False) -> list[str]:
+    out = []
+    for r in table:
+        extra = (f" · cap {r.time_limit_s / 60:g} min{' · mirror' if r.mirror else ''}"
+                 if nonstandard else "")
+        out.append(f"- {r.model} · {r.thinking}{extra}: {r.snapshots}")
+    return out
 
 
 def render(records: list[dict]) -> str:
-    table = rows(records)
+    table, other = rows(records), nonstandard_rows(records)
     lines = ["# r8 leaderboard", ""]
-    if not table:
+    if not table and not other:
         return "\n".join(lines + ["no scored attempts yet", ""])
-    lines += ["| " + " | ".join(COLUMNS) + " |", "|" + "---|" * len(COLUMNS)]
-    lines += ["| " + " | ".join(r.cells(i)) + " |" for i, r in enumerate(table, 1)]
-    lines += ["", footer(records, table), "",
-              "Snapshots (the first attempt's work scored at 1/2/4 h; not used for Pass@):", ""]
-    lines += [f"- {r.model} · {r.thinking}: {r.snapshots}" for r in table]
+    if table:
+        lines += ["| " + " | ".join(COLUMNS) + " |", "|" + "---|" * len(COLUMNS)]
+        lines += ["| " + " | ".join(r.cells(i)) + " |" for i, r in enumerate(table, 1)]
+        lines += ["", footer(records, table), "",
+                  "Snapshots (the first attempt's work scored at 1/2/4 h; not used for Pass@):", ""]
+        lines += _snapshot_lines(table)
+    else:
+        lines += ["no standard (8 h, no mirror) attempts ranked yet"]
+    if other:
+        cols = NONSTANDARD_COLUMNS
+        lines += ["", f"## {NONSTANDARD_TITLE}", "",
+                  "Not ranked and not comparable with slide 65: the cap differs from 8 h "
+                  "(a test run) or the agent used the Nexus mirror. Mirror: yes means "
+                  "R8_CARGO_MIRROR or R8_MAVEN_MIRROR was set.", "",
+                  "| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
+        lines += ["| " + " | ".join(r.nonstandard_cells()) + " |" for r in other]
+        lines += ["", footer(records, other), "", "Snapshots:", ""]
+        lines += _snapshot_lines(other, nonstandard=True)
     return "\n".join(lines) + "\n"
 
 

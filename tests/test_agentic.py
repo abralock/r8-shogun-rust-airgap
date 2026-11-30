@@ -314,7 +314,7 @@ def test_interrupted_scoring_is_not_ranked_and_can_be_rescored(r8_home, monkeypa
     data = json.loads(rec.read_text())
     assert data["ok"] is False and data["passed"] is None
     assert data["error"].startswith("infra: scoring:")
-    assert leaderboard.rows([data]) == []
+    assert leaderboard.rows([data]) == [] and leaderboard.nonstandard_rows([data]) == []
     assert not (home / "work" / RUN_ID / "control" / "opencode.json").exists()
 
     def good(text, model_slug="", workdir=None):
@@ -325,7 +325,9 @@ def test_interrupted_scoring_is_not_ranked_and_can_be_rescored(r8_home, monkeypa
 
     again = agentic.rescore(rec, home, scorer=good)
     assert again["ok"] is True and again["error"] is None
-    [row] = leaderboard.rows([again])
+    # a 60 s cap is a test run: listed with the non-standard runs, not ranked
+    assert leaderboard.rows([again]) == []
+    [row] = leaderboard.nonstandard_rows([again])
     assert row.result == "fail: crud" and row.hidden == "480/490"
 
 
