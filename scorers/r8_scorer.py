@@ -49,10 +49,9 @@ CASE_ID = "r8_shogun_rust"
 ROOT = Path(__file__).resolve().parent.parent
 CASE_DIR = ROOT / "cases" / CASE_ID
 SCHEMA = CASE_DIR / "schema.sql"
-TESTS = Path(__file__).resolve().parent / "fixtures" / "r8_hidden_tests"
 SELFTEST = Path(__file__).resolve().parent / "fixtures" / "r8_selftest"
 RUST_IMAGE = os.environ.get("R8_RUST_IMAGE", "gate1-r8-rust:1.100.0")
-TEST_IMAGE = os.environ.get("R8_TEST_IMAGE", "gate1-r8-tests:1")
+TEST_IMAGE = os.environ.get("R8_TEST_IMAGE", "ghcr.io/abralock/r8-tests:v1.0.0")
 PG_IMAGE = "postgres:17-alpine"
 CARGO_VOLUME = "gate1_r8_scorer_cargo"           # crates downloaded by builds (never model output)
 BUILD_TIMEOUT_S = 2400
@@ -117,6 +116,13 @@ def _psql_file(pg: str, db: str, path: Path) -> tuple[int, str]:
     return p.returncode, (p.stdout + p.stderr).decode(errors="replace")
 
 
+def _psql_text(pg: str, db: str, sql: str) -> tuple[int, str]:
+    import subprocess
+    p = subprocess.run(["docker", "exec", "-i", pg, "psql", "-U", "ai", "-d", db, "-q",
+                        "-v", "ON_ERROR_STOP=1"], input=sql.encode(), capture_output=True, timeout=300)
+    return p.returncode, (p.stdout + p.stderr).decode(errors="replace")
+
+
 def _tail(text: str, n: int = 40) -> str:
     return "\n".join(text.strip().splitlines()[-n:])
 
@@ -142,12 +148,16 @@ def score(output_text: str, *, model_slug: str = "", workdir: Path | None = None
     if shutil.which("docker") is None:
         res.reason = "docker not found: nothing could be built or run"
         return res
-    for img, ctx in ((RUST_IMAGE, ROOT / "docker" / "r8-score"), (TEST_IMAGE, TESTS)):
-        if _docker("image", "inspect", img)[0]:
-            rc, out = _docker("build", "-q", "-t", img, str(ctx), timeout=1200)
-            if rc:
-                res.reason = f"could not build {img}: {_tail(out, 5)}"
-                return res
+    if _docker("image", "inspect", RUST_IMAGE)[0]:
+        rc, out = _docker("build", "-q", "-t", RUST_IMAGE, str(ROOT / "docker" / "r8-score"), timeout=1200)
+        if rc:
+            res.reason = f"could not build {RUST_IMAGE}: {_tail(out, 5)}"
+            return res
+    if _docker("image", "inspect", TEST_IMAGE)[0]:      # pulled, never built here
+        rc, out = _docker("pull", "--platform", "linux/amd64", TEST_IMAGE, timeout=1200)
+        if rc:
+            res.reason = f"could not pull {TEST_IMAGE}: {_tail(out, 5)}"
+            return res
 
     net = f"r8score-{uuid.uuid4().hex[:8]}"
     pg, app = f"{net}-pg", f"{net}-app"
@@ -197,7 +207,9 @@ def score(output_text: str, *, model_slug: str = "", workdir: Path | None = None
             if not name or not exe.is_file():
                 res.reason = "no single binary target to start"
             else:
-                rc, out = _psql_file(pg, "port", TESTS / "seed.sql")
+                rc, seed = _docker("run", "--rm", "-e", "R8_TESTS_KEY", TEST_IMAGE, "--seed")
+                if rc == 0:
+                    rc, out = _psql_text(pg, "port", seed)
                 _docker("run", "-d", "--name", app, "--network", net,
                         "-v", f"{exe}:/srv/service:ro",
                         "-e", f"DATABASE_URL=postgres://ai:ai@{pg}:5432/port", "-e", "PORT=8080",
@@ -220,7 +232,7 @@ def score(output_text: str, *, model_slug: str = "", workdir: Path | None = None
 
         # 5-9. hidden tests
         if res.checks["starts"]:
-            rc, out = _docker("run", "--rm", "--network", net, "-v", f"{TESTS}:/tests:ro",
+            rc, out = _docker("run", "--rm", "--network", net, "-e", "R8_TESTS_KEY",
                               "-v", f"{out_dir}:/out", TEST_IMAGE,
                               "--base-url", f"http://{app}:8080",
                               "--dsn", f"postgresql://ai:ai@{pg}:5432/port",

@@ -1,0 +1,41 @@
+name: tests-image
+on:
+  push:
+    branches: [main]
+    paths:
+      - "images/tests/**"
+      - "fixtures/*.age"
+      - "tests/image/tests_image.sh"
+      - ".github/workflows/tests-image.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install age
+        run: sudo apt-get update && sudo apt-get install -y age
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Short sha
+        run: echo "SHORT=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: images/tests/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ghcr.io/abralock/r8-tests:v1.0.0
+            ghcr.io/abralock/r8-tests:sha-${{ env.SHORT }}
+      - name: Verify pushed image (no key)
+        run: |
+          docker pull --platform linux/amd64 ghcr.io/abralock/r8-tests:v1.0.0
+          tests/image/tests_image.sh ghcr.io/abralock/r8-tests:v1.0.0
