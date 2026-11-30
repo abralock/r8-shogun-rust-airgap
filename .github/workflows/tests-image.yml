@@ -1,51 +1,59 @@
 # r8-tests (the age-encrypted hidden tests). Published on its own, first, so
 # the corporate scanner can be tried with one pull. Build -> test -> push: the
-# image is built into the local daemon, tested without the key, and pushed
-# only if that test passed.
+# image is built into the local daemon, tested without the key (incl. a scan of
+# every decompressed layer for the plaintext tests), and pushed only if that
+# test passed. Tags (tools/ci_tags.sh): main -> sha-<7> + main; the release tag
+# (v1.0.0) only when the git tag is pushed (path filters do not apply to tags).
 name: tests-image
 on:
   push:
     branches: [main]
+    tags: ["v*"]
     paths:
       - "images/tests/**"
       - "fixtures/*.age"
       - "tests/image/tests_image.sh"
+      - "tests/image/hidden_fs_check.sh"
+      - "tests/image/layer_scan.sh"
+      - "tools/ci_tags.sh"
       - ".github/workflows/tests-image.yml"
   workflow_dispatch:
 permissions:
   contents: read
-  packages: write
+  packages: read
 concurrency:
   group: tests-image-${{ github.ref }}
   cancel-in-progress: false
 env:
   REG: ghcr.io/abralock
-  VERSION: v1.0.0
+  RELEASE: v1.0.0
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
     steps:
-      - uses: actions/checkout@v4
-      - name: Install age
-        run: sudo apt-get update && sudo apt-get install -y age
-      - name: Short sha
-        run: echo "SHORT=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install age and zstd
+        run: sudo apt-get update && sudo apt-get install -y age zstd
+      - run: tools/ci_tags.sh
       - name: Build r8-tests (local, not pushed)
         run: |
           docker build --platform linux/amd64 \
             --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
             -f images/tests/Dockerfile -t r8-tests:ci .
           test "$(docker image inspect -f '{{.Architecture}}' r8-tests:ci)" = amd64
-      - name: Test the local image (no key; no plaintext in its layers)
+      - name: Test the local image (no key; no plaintext in its filesystem or layers)
         run: tests/image/tests_image.sh r8-tests:ci
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Push (only after the test passed)
         run: |
-          for t in "$VERSION" "sha-$SHORT"; do
+          for t in $TAGS; do
             docker tag r8-tests:ci "$REG/r8-tests:$t" && docker push "$REG/r8-tests:$t"
           done

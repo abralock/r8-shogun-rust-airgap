@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Usage: tests/image/anon_pull.sh [REGISTRY_PREFIX]
+# Usage: tests/image/anon_pull.sh [TAG] [PG_TAG] [TESTS_TAG]
+#   TAG:       tag of crates, sandbox, scorer-rust, egress, runner (default v1.0.0)
+#   PG_TAG:    tag of r8-postgres (default 17-alpine)
+#   TESTS_TAG: tag of r8-tests (default TAG)
 # Pulls every published r8 image with no credentials at all (an empty
 # DOCKER_CONFIG), as the corporate VM will, and checks each is linux/amd64.
 # Prints one line per image with its architecture and digest. A failed pull
@@ -7,9 +10,12 @@
 # owner makes it public (github.com/users/abralock/packages/container/<name>/settings).
 # Last line: "anon pull: ok (7/7)".
 set -u
-PREFIX="${1:-ghcr.io/abralock}"
-IMAGES="r8-crates:v1.0.0 r8-sandbox:v1.0.0 r8-scorer-rust:v1.0.0 r8-tests:v1.0.0
-        r8-egress:v1.0.0 r8-runner:v1.0.0 r8-postgres:17-alpine"
+TAG="${1:-v1.0.0}"
+PG_TAG="${2:-17-alpine}"
+TESTS_TAG="${3:-$TAG}"
+PREFIX="${R8_REGISTRY:-ghcr.io/abralock}"
+IMAGES="r8-crates:$TAG r8-sandbox:$TAG r8-scorer-rust:$TAG r8-tests:$TESTS_TAG
+        r8-egress:$TAG r8-runner:$TAG r8-postgres:$PG_TAG"
 DOCKER_CONFIG=$(mktemp -d)                # no login, no credential helper
 export DOCKER_CONFIG
 trap 'rm -rf "$DOCKER_CONFIG"' EXIT

@@ -6,6 +6,9 @@
 #     schema.sql), the example template (/opt/r8/opencode.json and config/),
 #     the scorer's selftest stub; R8_HOME/opencode.json wins over the baked one
 #   - no `sk-` key in /opt/r8 apart from the example's placeholder
+#   - no plaintext hidden tests: hidden_fs_check.sh finds nothing, and
+#     layer_scan.sh finds no names or markers in any layer (positive control:
+#     "R8_TESTS_KEY missing", which harness/cli.py contains)
 #   - `r8 doctor` the way the README runs it (Docker socket, R8_HOME mounted at
 #     the same path) with a dummy LiteLLM and no R8_TESTS_KEY: every check is
 #     ok except the key, which fails with exactly "R8_TESTS_KEY missing ...".
@@ -13,6 +16,7 @@
 #     overrides set in this shell are passed through.
 set -u
 IMAGE="${1:?usage: $0 IMAGE}"
+here=$(cd "$(dirname "$0")" && pwd)
 DOCKER_VERSION=28.5.2
 failures=0
 pass() { echo "ok   $1"; }
@@ -72,6 +76,13 @@ keys=$(docker run --rm --platform linux/amd64 --entrypoint sh "$IMAGE" -c \
   "grep -rEoh 'sk-[A-Za-z0-9_-]+' /opt/r8 --exclude-dir=__pycache__ | sort -u | grep -vx 'sk-REPLACE_ME' || true" 2>&1)
 if [ -z "$keys" ]; then pass "no sk- key in /opt/r8 (only the sk-REPLACE_ME placeholder)"
 else fail "sk- strings in /opt/r8" "$keys"; fi
+
+found=$("$here/hidden_fs_check.sh" "$IMAGE" 2>&1); rc=$?
+if [ "$rc" = 0 ] && [ -z "$found" ]; then pass "no hidden-test files in the filesystem (find printed nothing)"
+else fail "hidden-test files in the filesystem (rc=$rc)" "$found"; fi
+scan=$("$here/layer_scan.sh" "$IMAGE" "R8_TESTS_KEY missing" 2>&1); rc=$?
+echo "$scan"
+[ "$rc" = 0 ] || fail "layer scan (rc=$rc)"
 
 # doctor, as the README runs it, against a dummy LiteLLM and without the key.
 home=$(mktemp -d "${RUNNER_TEMP:-/tmp}/r8home.XXXXXX")

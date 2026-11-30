@@ -30,10 +30,16 @@ The design and its reasoning are in [docs/design.md](docs/design.md).
 
 ## The images
 
-All images are public, `linux/amd64` only, and tagged `v1.0.0` plus
-`sha-<7-char commit>`. GitHub Actions builds each one on native amd64, tests
-it, and only then pushes it ([.github/workflows/images.yml](.github/workflows/images.yml);
-r8-tests: [tests-image.yml](.github/workflows/tests-image.yml)).
+All images are public and `linux/amd64` only. GitHub Actions builds each one
+on native amd64, tests it, and only then pushes it
+([.github/workflows/images.yml](.github/workflows/images.yml); r8-tests:
+[tests-image.yml](.github/workflows/tests-image.yml)).
+
+- **`v1.0.0`** (r8-postgres: `17-alpine`) is the release. It is published
+  only when the git tag `v1.0.0` is pushed, so its digests do not change
+  afterwards. If your scanner approves images by digest, approve these.
+- **`sha-<7-char commit>`** and **`main`** come from every push to main. They
+  are for testing, not for the VM.
 
 | Image | What is in it | Who runs it |
 |---|---|---|
