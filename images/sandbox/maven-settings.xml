@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- r8 sandbox: Maven runs from the baked local repository only. The
+     entrypoint writes this file on every start; with R8_MAVEN_MIRROR set it
+     writes a mirror (and proxy) configuration instead. -->
+<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0 https://maven.apache.org/xsd/settings-1.0.0.xsd">
+  <localRepository>/home/agent/.m2/repository</localRepository>
+  <offline>true</offline>
+</settings>
