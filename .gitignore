@@ -1,0 +1,8 @@
+fixtures/plain/
+.env
+runs/
+*.key
+work/
+__pycache__/
+.pytest_cache/
+.superpowers/
