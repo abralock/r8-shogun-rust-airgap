@@ -5,7 +5,7 @@ never rust/target/). The scorer, in Docker, with a fresh PostgreSQL 17 on a
 private network:
 
   1. build      `cargo build --release --locked` (Rust 1.100.0, image
-                gate1-r8-rust: no JVM in it), with DATABASE_URL set to a
+                r8-scorer-rust: no JVM in it), with DATABASE_URL set to a
                 database holding the pinned schema (for compile-time checked
                 queries);
   2. rust_only  no Java, jar, class or war file in rust/, no JVM-bridge crate
@@ -50,10 +50,9 @@ ROOT = Path(__file__).resolve().parent.parent
 CASE_DIR = ROOT / "cases" / CASE_ID
 SCHEMA = CASE_DIR / "schema.sql"
 SELFTEST = Path(__file__).resolve().parent / "fixtures" / "r8_selftest"
-RUST_IMAGE = os.environ.get("R8_RUST_IMAGE", "gate1-r8-rust:1.100.0")
+RUST_IMAGE = os.environ.get("R8_RUST_IMAGE", "ghcr.io/abralock/r8-scorer-rust:v1.0.0")
 TEST_IMAGE = os.environ.get("R8_TEST_IMAGE", "ghcr.io/abralock/r8-tests:v1.0.0")
-PG_IMAGE = "postgres:17-alpine"
-CARGO_VOLUME = "gate1_r8_scorer_cargo"           # crates downloaded by builds (never model output)
+PG_IMAGE = os.environ.get("R8_PG_IMAGE", "ghcr.io/abralock/r8-postgres:17-alpine")
 BUILD_TIMEOUT_S = 2400
 TEST_TIMEOUT_S = 1800
 START_TIMEOUT_S = 60
@@ -148,23 +147,19 @@ def score(output_text: str, *, model_slug: str = "", workdir: Path | None = None
     if shutil.which("docker") is None:
         res.reason = "docker not found: nothing could be built or run"
         return res
-    if _docker("image", "inspect", RUST_IMAGE)[0]:
-        rc, out = _docker("build", "-q", "-t", RUST_IMAGE, str(ROOT / "docker" / "r8-score"), timeout=1200)
-        if rc:
-            res.reason = f"could not build {RUST_IMAGE}: {_tail(out, 5)}"
-            return res
-    if _docker("image", "inspect", TEST_IMAGE)[0]:      # pulled, never built here
-        rc, out = _docker("pull", "--platform", "linux/amd64", TEST_IMAGE, timeout=1200)
-        if rc:
-            res.reason = f"could not pull {TEST_IMAGE}: {_tail(out, 5)}"
-            return res
+    for image in (RUST_IMAGE, PG_IMAGE, TEST_IMAGE):     # pulled, never built here
+        if _docker("image", "inspect", image)[0]:
+            rc, out = _docker("pull", "--platform", "linux/amd64", image, timeout=1200)
+            if rc:
+                res.reason = f"could not pull {image}: {_tail(out, 5)}"
+                return res
 
     net = f"r8score-{uuid.uuid4().hex[:8]}"
     pg, app = f"{net}-pg", f"{net}-app"
     out_dir = tmp / "out"
     out_dir.mkdir(exist_ok=True)
     try:
-        _docker("network", "create", net)
+        _docker("network", "create", "--internal", net)      # no route out: cargo is offline
         _docker("run", "-d", "--name", pg, "--network", net, "-e", "POSTGRES_USER=ai",
                 "-e", "POSTGRES_PASSWORD=ai", "-e", "POSTGRES_DB=aidb", PG_IMAGE)
         if not _wait_pg(pg):
@@ -177,7 +172,6 @@ def score(output_text: str, *, model_slug: str = "", workdir: Path | None = None
                 res.reason = f"could not load the schema (infra): {_tail(out, 5)}"
                 return res
         cargo = ["run", "--rm", "--network", net, "-v", f"{rust}:/src", "-w", "/src",
-                 "-v", f"{CARGO_VOLUME}:/usr/local/cargo/registry",
                  "-e", f"DATABASE_URL=postgres://ai:ai@{pg}:5432/unit", RUST_IMAGE]
 
         # 1. build
