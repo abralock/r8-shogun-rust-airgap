@@ -1,0 +1,15 @@
+# Build context for every image built from the repo root. The Dockerfiles COPY
+# only what they need; this keeps local-only material out of the context.
+.git
+.github
+.superpowers
+.pytest_cache
+docs
+**/__pycache__
+**/*.egg-info
+fixtures/plain
+**/r8_hidden_tests
+runs
+work
+**/*.key
+.env

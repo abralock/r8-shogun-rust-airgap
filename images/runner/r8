@@ -1,0 +1,10 @@
+#!/usr/local/bin/python
+# r8-runner's entrypoint: the harness CLI from /opt/r8 (kept in the repo's
+# layout, so it finds cases/ and config/ next to its package). exec'd by Docker
+# as PID 1; the CLI handles SIGTERM itself.
+import sys
+
+sys.path.insert(0, "/opt/r8")
+from harness.cli import main  # noqa: E402
+
+sys.exit(main())

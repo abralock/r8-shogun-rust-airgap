@@ -38,6 +38,7 @@ from . import agentic, config, leaderboard
 PATH_MSG = "R8_HOME must be mounted at the same path on the host (-v /srv/r8:/srv/r8)"
 LOCK_MSG = "another r8 run holds R8_HOME/.r8.lock"
 HIDDEN_TOTAL = "490"
+KEY_MISSING = "R8_TESTS_KEY missing (pass -e R8_TESTS_KEY with the hidden-test key)"
 
 
 class UsageError(RuntimeError):
@@ -135,7 +136,7 @@ def _check_template(d: Doctor, home: Path, model_id: str | None, variant: str | 
 def _check_tests_key(d: Doctor) -> None:
     name = "R8_TESTS_KEY decrypts the hidden tests"
     if not os.environ.get("R8_TESTS_KEY"):
-        d.fail(name, "R8_TESTS_KEY is not set: pass -e R8_TESTS_KEY (the hidden-test key)")
+        d.fail(name, KEY_MISSING)
         return
     rc, out = agentic._docker_out("run", "--rm", "--network", "none", "-e", "R8_TESTS_KEY",
                                   agentic.image("tests"), "--list", timeout=300)
@@ -302,7 +303,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 def cmd_score(args: argparse.Namespace) -> int:
     home = r8_home()
     if not os.environ.get("R8_TESTS_KEY"):
-        raise UsageError("R8_TESTS_KEY is not set: pass -e R8_TESTS_KEY (the hidden-test key)")
+        raise UsageError(KEY_MISSING)
     record = Path(args.record).resolve()
     if not record.is_file():
         raise UsageError(f"{record}: no such record")

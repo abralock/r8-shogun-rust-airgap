@@ -11,6 +11,9 @@ ROOT = Path(__file__).resolve().parent.parent
 FIX = Path(__file__).resolve().parent / "fixtures" / "records"
 PATH_MSG = "R8_HOME must be mounted at the same path on the host (-v /srv/r8:/srv/r8)"
 LOCK_MSG = "another r8 run holds R8_HOME/.r8.lock"
+# The exact line CI's runner job expects (the same words as r8-tests without a key).
+KEY_MISSING_LINE = ("FAIL R8_TESTS_KEY decrypts the hidden tests: R8_TESTS_KEY missing "
+                    "(pass -e R8_TESTS_KEY with the hidden-test key)")
 
 
 @pytest.fixture
@@ -117,10 +120,28 @@ def test_preflight_requires_key(home, monkeypatch, capsys):
     docker = FakeDocker()
     _install(monkeypatch, docker)
     assert cli.main(["run", "--model", "litellm/claude-opus-5-5", "--variant", "high"]) == 2
-    assert "R8_TESTS_KEY is not set" in capsys.readouterr().out
+    assert KEY_MISSING_LINE in capsys.readouterr().out.splitlines()
     sandbox = agentic.image("sandbox")
     assert not [c for c in docker.calls if c[:1] == ("run",) and sandbox in c]
     assert not (home / ".r8.lock").exists() or not (home / "runs").exists()
+
+
+def test_doctor_without_key_fails_only_the_key_check(home, monkeypatch, capsys):
+    monkeypatch.delenv("R8_TESTS_KEY")
+    docker = FakeDocker()
+    _install(monkeypatch, docker)
+    assert cli.main(["doctor"]) == 2
+    lines = capsys.readouterr().out.splitlines()
+    assert [ln for ln in lines if not ln.startswith("ok   ")] == [KEY_MISSING_LINE,
+                                                               "doctor: 1 problem(s)"]
+    assert not [c for c in docker.calls if "--list" in c]          # nothing to decrypt with
+
+
+def test_score_requires_key(home, monkeypatch, capsys):
+    monkeypatch.delenv("R8_TESTS_KEY")
+    _install(monkeypatch, FakeDocker())
+    assert cli.main(["score", str(home / "missing.json")]) == 2
+    assert "error: R8_TESTS_KEY missing" in capsys.readouterr().err
 
 
 def test_run_rejects_unknown_variant_before_docker(home, monkeypatch, capsys):

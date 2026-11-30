@@ -69,6 +69,9 @@ enough to run.
     reference-app/), `cases/sources.py` + the r7 entry of `sources.lock.json`
     (shogun-core pinned at `d1881aa2f2c41d00d308ff7f794c34c76dd5a925`),
     `docker/agent`, `docker/agent-rust`, `docker/r8-score`, `docker/egress`.
+    In this repo they became `images/sandbox`, `images/scorer-rust` and
+    `images/egress`. The scorer no longer builds `docker/r8-score`; it pulls
+    the published `r8-scorer-rust` image (built from `images/scorer-rust`).
   - The finished Maven cache for the reference app exists locally at
     `~/.cache/ai-model-lifecycle/r8_shogun_rust/m2`. It includes three
     libraries only terrestris's Nexus serves.

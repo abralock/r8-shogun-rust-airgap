@@ -1,3 +1,7 @@
+# r8-tests (the age-encrypted hidden tests). Published on its own, first, so
+# the corporate scanner can be tried with one pull. Build -> test -> push: the
+# image is built into the local daemon, tested without the key, and pushed
+# only if that test passed.
 name: tests-image
 on:
   push:
@@ -11,31 +15,37 @@ on:
 permissions:
   contents: read
   packages: write
+concurrency:
+  group: tests-image-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  REG: ghcr.io/abralock
+  VERSION: v1.0.0
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Install age
         run: sudo apt-get update && sudo apt-get install -y age
-      - uses: docker/setup-buildx-action@v3
+      - name: Short sha
+        run: echo "SHORT=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+      - name: Build r8-tests (local, not pushed)
+        run: |
+          docker build --platform linux/amd64 \
+            --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
+            -f images/tests/Dockerfile -t r8-tests:ci .
+          test "$(docker image inspect -f '{{.Architecture}}' r8-tests:ci)" = amd64
+      - name: Test the local image (no key; no plaintext in its layers)
+        run: tests/image/tests_image.sh r8-tests:ci
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Short sha
-        run: echo "SHORT=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: images/tests/Dockerfile
-          platforms: linux/amd64
-          push: true
-          tags: |
-            ghcr.io/abralock/r8-tests:v1.0.0
-            ghcr.io/abralock/r8-tests:sha-${{ env.SHORT }}
-      - name: Verify pushed image (no key)
+      - name: Push (only after the test passed)
         run: |
-          docker pull --platform linux/amd64 ghcr.io/abralock/r8-tests:v1.0.0
-          tests/image/tests_image.sh ghcr.io/abralock/r8-tests:v1.0.0
+          for t in "$VERSION" "sha-$SHORT"; do
+            docker tag r8-tests:ci "$REG/r8-tests:$t" && docker push "$REG/r8-tests:$t"
+          done

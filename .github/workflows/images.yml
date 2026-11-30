@@ -1,0 +1,212 @@
+# Builds every r8 image on native linux/amd64, tests each one, and pushes it to
+# ghcr.io only after its test passed (build -> test -> push). r8-tests has its
+# own workflow (tests-image.yml). Later images build against the r8-crates image
+# pushed earlier in the same run (its sha-<7> tag), never a stale published tag.
+# The last job pulls all seven images with no login, as the corporate VM will.
+name: images
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  REG: ghcr.io/abralock
+  VERSION: v1.0.0
+  SOURCE_LABEL: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install pytest
+      - name: pytest (incl. repo hygiene)
+        run: python -m pytest tests -q
+
+  crates:
+    needs: unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "SHORT=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+      - name: Build r8-crates (local)
+        run: |
+          docker build --platform linux/amd64 --label "$SOURCE_LABEL" \
+            -f images/crates/Dockerfile -t r8-crates:ci .
+          test "$(docker image inspect -f '{{.Architecture}}' r8-crates:ci)" = amd64
+      - name: Build a throwaway Rust image with that registry
+        run: |
+          docker build --platform linux/amd64 -f images/scorer-rust/Dockerfile \
+            --build-arg CRATES_IMAGE=r8-crates:ci -t r8-coverage:ci .
+      - name: Test - crate coverage (every saved lockfile + helpers, offline)
+        run: tests/image/crate_coverage.sh r8-coverage:ci
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push r8-crates
+        run: |
+          for t in "$VERSION" "sha-$SHORT"; do
+            docker tag r8-crates:ci "$REG/r8-crates:$t" && docker push "$REG/r8-crates:$t"
+          done
+
+  postgres:
+    needs: unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Pull postgres:17-alpine for linux/amd64
+        run: |
+          docker pull --platform linux/amd64 postgres:17-alpine
+          test "$(docker image inspect -f '{{.Os}}/{{.Architecture}}' postgres:17-alpine)" = linux/amd64
+          docker buildx imagetools inspect postgres:17-alpine | grep -B1 -A1 'linux/amd64$' || true
+          docker tag postgres:17-alpine r8-postgres:ci
+      - name: Test - PostgreSQL 17 starts and answers (as the scorer runs it)
+        run: |
+          docker run -d --name pg -e POSTGRES_USER=ai -e POSTGRES_PASSWORD=ai -e POSTGRES_DB=aidb r8-postgres:ci
+          for i in $(seq 60); do
+            docker exec pg pg_isready -h 127.0.0.1 -U ai -d aidb && break
+            sleep 1
+          done
+          docker exec pg psql -U ai -d aidb -tAc 'show server_version' | tee /dev/stderr | grep -q '^17\.'
+          docker rm -f pg
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push r8-postgres:17-alpine (a re-tag)
+        run: docker tag r8-postgres:ci "$REG/r8-postgres:17-alpine" && docker push "$REG/r8-postgres:17-alpine"
+
+  scorer:
+    needs: [crates, postgres]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "SHORT=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build r8-scorer-rust (local, on this run's r8-crates)
+        run: |
+          docker build --platform linux/amd64 --label "$SOURCE_LABEL" -f images/scorer-rust/Dockerfile \
+            --build-arg CRATES_IMAGE="$REG/r8-crates:sha-$SHORT" -t r8-scorer-rust:ci .
+          test "$(docker image inspect -f '{{.Architecture}}' r8-scorer-rust:ci)" = amd64
+      - name: Test - scorer selftest (stub service, no key)
+        env:
+          R8_RUST_IMAGE: r8-scorer-rust:ci
+          R8_PG_IMAGE: ghcr.io/abralock/r8-postgres:17-alpine
+        run: tests/image/scorer_selftest.sh
+      - name: Push r8-scorer-rust
+        run: |
+          for t in "$VERSION" "sha-$SHORT"; do
+            docker tag r8-scorer-rust:ci "$REG/r8-scorer-rust:$t" && docker push "$REG/r8-scorer-rust:$t"
+          done
+
+  egress:
+    needs: unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "SHORT=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+      - name: Build r8-egress (local)
+        run: |
+          docker build --platform linux/amd64 --label "$SOURCE_LABEL" -t r8-egress:ci images/egress
+          test "$(docker image inspect -f '{{.Architecture}}' r8-egress:ci)" = amd64
+      - name: Test - allowlist proxy
+        run: tests/image/egress.sh r8-egress:ci
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push r8-egress
+        run: |
+          for t in "$VERSION" "sha-$SHORT"; do
+            docker tag r8-egress:ci "$REG/r8-egress:$t" && docker push "$REG/r8-egress:$t"
+          done
+
+  sandbox:
+    needs: crates
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "SHORT=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build r8-sandbox (local, on this run's r8-crates)
+        run: |
+          docker build --platform linux/amd64 --label "$SOURCE_LABEL" -f images/sandbox/Dockerfile \
+            --build-arg CRATES_IMAGE="$REG/r8-crates:sha-$SHORT" -t r8-sandbox:ci .
+          test "$(docker image inspect -f '{{.Architecture}}' r8-sandbox:ci)" = amd64
+      - name: Test - sandbox offline (reference server, opencode, cargo)
+        run: tests/image/sandbox_offline.sh r8-sandbox:ci
+      - name: Test - crate coverage inside the sandbox
+        run: tests/image/crate_coverage.sh r8-sandbox:ci
+      - name: Push r8-sandbox
+        run: |
+          for t in "$VERSION" "sha-$SHORT"; do
+            docker tag r8-sandbox:ci "$REG/r8-sandbox:$t" && docker push "$REG/r8-sandbox:$t"
+          done
+
+  runner:
+    needs: [scorer, egress, sandbox, postgres]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "SHORT=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+      - name: Build r8-runner (local)
+        run: |
+          docker build --platform linux/amd64 --label "$SOURCE_LABEL" \
+            -f images/runner/Dockerfile -t r8-runner:ci .
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Load the images doctor checks (this run's builds, under their published names)
+        run: |
+          for i in sandbox egress scorer-rust; do
+            docker pull "$REG/r8-$i:sha-$SHORT" && docker tag "$REG/r8-$i:sha-$SHORT" "$REG/r8-$i:$VERSION"
+          done
+          docker pull "$REG/r8-tests:$VERSION"
+          docker pull "$REG/r8-postgres:17-alpine"
+      - name: Test - runner image + doctor (only the key check fails, "R8_TESTS_KEY missing")
+        run: tests/image/runner_image.sh r8-runner:ci
+      - name: Push r8-runner
+        run: |
+          for t in "$VERSION" "sha-$SHORT"; do
+            docker tag r8-runner:ci "$REG/r8-runner:$t" && docker push "$REG/r8-runner:$t"
+          done
+
+  anon-pull:
+    needs: runner
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pull all seven images with no login (linux/amd64)
+        run: tests/image/anon_pull.sh
