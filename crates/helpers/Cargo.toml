@@ -1,0 +1,32 @@
+[package]
+name = "r8-helpers"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Helper crates mirrored into the offline registry alongside those the earlier ports used.
+[dependencies]
+chrono = { version = "*", features = ["serde"] }
+uuid = { version = "*", features = ["v4", "serde"] }
+thiserror = "*"
+anyhow = "*"
+tracing = "*"
+tracing-subscriber = { version = "*", features = ["env-filter"] }
+tower = "*"
+tower-http = { version = "*", features = ["cors", "trace"] }
+base64 = "*"
+regex = "*"
+once_cell = "*"
+serde_with = "*"
+async-trait = "*"
+argon2 = "*"
+bcrypt = "*"
+reqwest = { version = "*", default-features = false, features = ["json", "rustls-tls"] }
+axum = "*"
+sqlx = { version = "*", features = ["postgres", "runtime-tokio-rustls", "chrono", "uuid", "json"] }
+tokio-postgres = "*"
+deadpool-postgres = "*"
+hyper = "*"
+serde = { version = "*", features = ["derive"] }
+serde_json = "*"
+tokio = { version = "*", features = ["full"] }

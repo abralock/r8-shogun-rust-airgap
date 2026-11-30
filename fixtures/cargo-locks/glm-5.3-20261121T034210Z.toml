@@ -1,0 +1,13 @@
+[package]
+name = "shogun-core-rest"
+version = "0.1.0"
+edition = "2021"
+description = "Rust port of the SHOGun-Core REST API slice (users, groups, roles, layers, layerdatasources, layerappearances)"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "macros", "time", "signal"] }
+tokio-postgres = "0.7"
+bcrypt = "0.15"
+
+[profile.release]
+opt-level = 2

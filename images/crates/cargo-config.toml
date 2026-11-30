@@ -1,0 +1,6 @@
+[source.crates-io]
+replace-with = "r8-local"
+[source.r8-local]
+local-registry = "/opt/cargo-registry"
+[net]
+offline = true
