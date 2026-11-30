@@ -3,7 +3,7 @@
 # Build from the repo root:
 #   docker build --platform linux/amd64 -f images/scorer-rust/Dockerfile \
 #     --build-arg CRATES_IMAGE=r8-crates:local .
-ARG CRATES_IMAGE=ghcr.io/abralock/r8-crates:v1.0.0
+ARG CRATES_IMAGE=ghcr.io/abralock/r8-crates:v1.0.1
 FROM ${CRATES_IMAGE} AS crates
 
 FROM rust:1.100.0-slim-bookworm

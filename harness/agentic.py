@@ -73,10 +73,10 @@ OPENCODE_VERSION_LABEL = "r8.opencode.version"
 AGENT_USER = "agent"                     # the sandbox user opencode runs as
 MIRROR_ENVS = ("R8_CARGO_MIRROR", "R8_MAVEN_MIRROR")
 IMAGES = {                               # kind -> (override env, published image)
-    "sandbox": ("R8_SANDBOX_IMAGE", "ghcr.io/abralock/r8-sandbox:v1.0.0"),
-    "egress": ("R8_EGRESS_IMAGE", "ghcr.io/abralock/r8-egress:v1.0.0"),
-    "scorer-rust": ("R8_RUST_IMAGE", "ghcr.io/abralock/r8-scorer-rust:v1.0.0"),
-    "tests": ("R8_TEST_IMAGE", "ghcr.io/abralock/r8-tests:v1.0.0"),
+    "sandbox": ("R8_SANDBOX_IMAGE", "ghcr.io/abralock/r8-sandbox:v1.0.1"),
+    "egress": ("R8_EGRESS_IMAGE", "ghcr.io/abralock/r8-egress:v1.0.1"),
+    "scorer-rust": ("R8_RUST_IMAGE", "ghcr.io/abralock/r8-scorer-rust:v1.0.1"),
+    "tests": ("R8_TEST_IMAGE", "ghcr.io/abralock/r8-tests:v1.0.1"),
     "postgres": ("R8_PG_IMAGE", "ghcr.io/abralock/r8-postgres:17-alpine"),
 }
 

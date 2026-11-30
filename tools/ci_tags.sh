@@ -5,11 +5,13 @@
 #                             r8-postgres: sha-<7> (+ main). Release tags never move.
 # Also: SHORT; RUN_TAG / PG_TAG (the tag this run published, for its own tests
 # and the anonymous pull); TESTS_TAG (the r8-tests tag to test against: this
-# release on a tag run, else the current release RELEASE, since r8-tests is
-# published by its own workflow).
+# release on a tag run, else TESTS_RELEASE (default RELEASE): a published
+# r8-tests tag, since r8-tests is published by its own workflow and RELEASE's
+# own r8-tests exists only once its git tag is pushed).
 set -euo pipefail
 short=${GITHUB_SHA::7}
-release=${RELEASE:?RELEASE must be set (the current release tag, e.g. v1.0.0)}
+release=${RELEASE:?RELEASE must be set (the current release tag, e.g. v1.0.1)}
+tests_release=${TESTS_RELEASE:-$release}
 if [ "${GITHUB_REF_TYPE:-}" = tag ]; then
   tag=$GITHUB_REF_NAME
   case "$tag" in v[0-9]*) ;; *) echo "not a release tag: $tag" >&2; exit 1 ;; esac
@@ -18,7 +20,7 @@ if [ "${GITHUB_REF_TYPE:-}" = tag ]; then
 else
   tags="sha-$short";           pg_tags="sha-$short"
   if [ "${GITHUB_REF_NAME:-}" = main ]; then tags="$tags main"; pg_tags="$pg_tags main"; fi
-  run_tag="sha-$short";        pg_tag="sha-$short"; tests_tag=$release
+  run_tag="sha-$short";        pg_tag="sha-$short"; tests_tag=$tests_release
 fi
 {
   echo "SHORT=$short"
