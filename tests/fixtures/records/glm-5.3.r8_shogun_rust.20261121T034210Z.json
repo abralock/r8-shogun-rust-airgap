@@ -1,0 +1,110 @@
+{
+  "pair_id": "opus-5.5-cc-vs-glm-5.3",
+  "case_id": "r8_shogun_rust",
+  "model_slug": "glm-5.3",
+  "model_name": "GLM-5.3 · oc",
+  "role": "target",
+  "rep": 0,
+  "run_id": "20261121T034210Z",
+  "mode": "agentic",
+  "effort_override": "high",
+  "reasoning_requested": {
+    "effort": "high"
+  },
+  "time_limit_s": 28800,
+  "time_limit_told": false,
+  "track": "real-screen",
+  "goal": "",
+  "provider": "opencode-go",
+  "agent": "opencode",
+  "agent_version": "2.2.5",
+  "goal_mode": "native",
+  "ok": true,
+  "error": null,
+  "timed_out": false,
+  "latency_s": 9803.38,
+  "num_turns": 344,
+  "tool_calls": 346,
+  "duration_api_ms": 2918366,
+  "tool_time_s": 5516.91,
+  "thinking_time_s": 2886.09,
+  "input_tokens": 1085732,
+  "output_tokens": 383935,
+  "output_tokens_known": true,
+  "cache_read_tokens": 109073984,
+  "cache_write_tokens": 0,
+  "cost_estimate_usd": 31.568575,
+  "cost_reported_usd": 0.0,
+  "cost_from_prices_usd": null,
+  "reasoning_tokens": 215763,
+  "model_time_source": "derived",
+  "agent_error": null,
+  "network": "allowlist",
+  "image": "gate1-agent-rust:1.100.0",
+  "snapshots": [
+    {
+      "at_s": 3600,
+      "passed": false,
+      "score": 0.9326530612244898,
+      "checks": {
+        "build": true,
+        "rust_only": true,
+        "own_tests": false,
+        "starts": true,
+        "auth": true,
+        "crud": false,
+        "permissions": false,
+        "queries": false,
+        "database": false
+      },
+      "reason": "failed checks: own_tests, crud, permissions, queries, database"
+    },
+    {
+      "at_s": 7200,
+      "passed": false,
+      "score": 0.9428571428571428,
+      "checks": {
+        "build": true,
+        "rust_only": true,
+        "own_tests": true,
+        "starts": true,
+        "auth": true,
+        "crud": false,
+        "permissions": false,
+        "queries": false,
+        "database": false
+      },
+      "reason": "failed checks: crud, permissions, queries, database"
+    }
+  ],
+  "egress_hosts": [
+    "index.crates.io",
+    "models.opencode.ai",
+    "opencode.ai",
+    "static.crates.io"
+  ],
+  "blocked_hosts": [
+    "github.com"
+  ],
+  "final_message": "",
+  "files_changed": 15,
+  "output_text": "",
+  "passed": false,
+  "reason": "failed checks: crud, permissions, queries, database",
+  "checks": {
+    "build": true,
+    "rust_only": true,
+    "own_tests": true,
+    "starts": true,
+    "auth": true,
+    "crud": false,
+    "permissions": false,
+    "queries": false,
+    "database": false
+  },
+  "created_at": 1795232530.418072,
+  "hidden_passed": 463,
+  "hidden_total": 490,
+  "variant": null,
+  "mirror": false
+}

@@ -1,0 +1,251 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "litellm": {
+      "name": "LiteLLM",
+      "package": "aisdk:@ai-sdk/openai-compatible",
+      "settings": {
+        "baseURL": "https://litellm.example.internal/v1",
+        "apiKey": "sk-REPLACE_ME"
+      },
+      "models": {
+        "claude-fable-5-2": {
+          "name": "Claude Fable 5.2",
+          "limit": {
+            "context": 200000,
+            "output": 64000
+          },
+          "variants": [
+            {
+              "id": "high",
+              "body": {
+                "reasoning_effort": "high"
+              }
+            },
+            {
+              "id": "medium",
+              "body": {
+                "reasoning_effort": "medium"
+              }
+            },
+            {
+              "id": "low",
+              "body": {
+                "reasoning_effort": "low"
+              }
+            }
+          ]
+        },
+        "claude-opus-5-5": {
+          "name": "Claude Opus 5.5",
+          "limit": {
+            "context": 200000,
+            "output": 64000
+          },
+          "cost": [
+            {
+              "input": 4.0,
+              "output": 20.0,
+              "cache": {
+                "read": 0.2,
+                "write": 5.0
+              }
+            }
+          ],
+          "variants": [
+            {
+              "id": "high",
+              "body": {
+                "reasoning_effort": "high"
+              }
+            },
+            {
+              "id": "medium",
+              "body": {
+                "reasoning_effort": "medium"
+              }
+            },
+            {
+              "id": "low",
+              "body": {
+                "reasoning_effort": "low"
+              }
+            }
+          ]
+        },
+        "claude-sonnet-5-5": {
+          "name": "Claude Sonnet 5.5",
+          "limit": {
+            "context": 200000,
+            "output": 64000
+          },
+          "cost": [
+            {
+              "input": 2.0,
+              "output": 10.0,
+              "cache": {
+                "read": 0.1,
+                "write": 2.5
+              }
+            }
+          ],
+          "variants": [
+            {
+              "id": "high",
+              "body": {
+                "reasoning_effort": "high"
+              }
+            },
+            {
+              "id": "medium",
+              "body": {
+                "reasoning_effort": "medium"
+              }
+            },
+            {
+              "id": "low",
+              "body": {
+                "reasoning_effort": "low"
+              }
+            }
+          ]
+        },
+        "claude-haiku-5-5": {
+          "name": "Claude Haiku 5.5",
+          "limit": {
+            "context": 200000,
+            "output": 64000
+          },
+          "variants": [
+            {
+              "id": "high",
+              "body": {
+                "reasoning_effort": "high"
+              }
+            },
+            {
+              "id": "medium",
+              "body": {
+                "reasoning_effort": "medium"
+              }
+            },
+            {
+              "id": "low",
+              "body": {
+                "reasoning_effort": "low"
+              }
+            }
+          ]
+        },
+        "gpt-6-sol": {
+          "name": "GPT-6 Sol",
+          "limit": {
+            "context": 400000,
+            "output": 128000
+          },
+          "variants": [
+            {
+              "id": "high",
+              "body": {
+                "reasoning_effort": "high"
+              }
+            },
+            {
+              "id": "medium",
+              "body": {
+                "reasoning_effort": "medium"
+              }
+            },
+            {
+              "id": "low",
+              "body": {
+                "reasoning_effort": "low"
+              }
+            }
+          ]
+        },
+        "gpt-6-terra": {
+          "name": "GPT-6 Terra",
+          "limit": {
+            "context": 400000,
+            "output": 128000
+          },
+          "variants": [
+            {
+              "id": "high",
+              "body": {
+                "reasoning_effort": "high"
+              }
+            },
+            {
+              "id": "medium",
+              "body": {
+                "reasoning_effort": "medium"
+              }
+            },
+            {
+              "id": "low",
+              "body": {
+                "reasoning_effort": "low"
+              }
+            }
+          ]
+        },
+        "gpt-6-luna": {
+          "name": "GPT-6 Luna",
+          "limit": {
+            "context": 400000,
+            "output": 128000
+          },
+          "variants": [
+            {
+              "id": "high",
+              "body": {
+                "reasoning_effort": "high"
+              }
+            },
+            {
+              "id": "medium",
+              "body": {
+                "reasoning_effort": "medium"
+              }
+            },
+            {
+              "id": "low",
+              "body": {
+                "reasoning_effort": "low"
+              }
+            }
+          ]
+        },
+        "gemini-REPLACE_ME": {
+          "name": "Gemini (REPLACE_ME)",
+          "limit": {
+            "context": 1000000,
+            "output": 65536
+          },
+          "variants": [
+            {
+              "id": "high",
+              "body": {
+                "reasoning_effort": "high"
+              }
+            },
+            {
+              "id": "medium",
+              "body": {
+                "reasoning_effort": "medium"
+              }
+            },
+            {
+              "id": "low",
+              "body": {
+                "reasoning_effort": "low"
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

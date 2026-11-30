@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "r8-airgap"
+version = "1.0.0"
+description = "r8 (shogun-core Java -> Rust) agentic runs on an airgapped VM: LiteLLM + opencode, scored and ranked as on slide 65"
+requires-python = ">=3.12"
+dependencies = []                       # stdlib only
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+r8 = "harness.cli:main"
+
+[tool.setuptools]
+packages = ["harness", "scorers"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

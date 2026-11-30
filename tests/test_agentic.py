@@ -1,0 +1,297 @@
+import io
+import json
+from pathlib import Path
+
+import pytest
+
+from harness import agentic, config
+from scorers.base import ScoreResult
+
+ROOT = Path(__file__).resolve().parent.parent
+FIX = Path(__file__).resolve().parent / "fixtures"
+KEY = "sk-live-abc123def456ghi789"            # what the owner pastes into opencode.json
+RUN_ID = "20261130T120000Z"
+
+
+def _res(**kw):
+    return agentic.AgenticResult(model_slug="claude-opus-5-5", model_name="Claude Opus 5.5",
+                                 run_id=RUN_ID, **kw)
+
+
+# ----------------------------------------------------------------- prompts ---
+def test_system_note_offline():
+    assert "Maven Central" not in agentic.SYSTEM_NOTE
+    assert ("Internet access: the sandbox reaches only the model API; it has no other internet. "
+            "Rust crates come from a local registry and Maven artifacts from a local repository, "
+            "both already in the image.") in agentic.SYSTEM_NOTE
+    prompt = agentic.task_prompt()
+    assert "crates.io" not in prompt and "Maven Central" not in prompt
+    assert "crates come from a local registry (see AGENTS.md); there is no internet" in prompt
+    assert "everything it needs is in the local Maven repository (use `mvn -o`)" in prompt
+
+
+def test_task_prompt_once():
+    system = agentic.system_text()
+    assert system.count("## The slice") == 1
+    assert system.count("# The task") == 1
+    assert system.count("Rewrite one slice of that REST API") == 1
+    agents_md = (ROOT / "images" / "sandbox" / "AGENTS.md").read_text(encoding="utf-8")
+    assert "# This environment" not in system
+    assert agents_md.splitlines()[2] not in system
+    assert "## What you deliver" not in system and "## Workspace" in system
+
+
+# ------------------------------------------------------------ opencode run ---
+def test_auth_error_is_infra():
+    lines = (FIX / "opencode_stream_auth_error.jsonl").read_text().splitlines()
+    res = _res()
+    agentic.summarize_opencode(lines, res)
+    assert res.ok is False
+    assert res.error.startswith("infra:")
+    assert "provider.auth" in res.error and "(status 401)" in res.error
+    assert agentic.limit_re().search(res.error)
+
+
+@pytest.mark.parametrize("err,stops", [
+    ({"type": "provider.rate-limit", "status": 429,
+      "message": "Rate limit exceeded for model claude-opus-5-5. LiteLLM Retried: 3 times"}, True),
+    ({"type": "provider.transport",
+      "message": "ECONNREFUSED: Unable to connect. Is the computer able to access the url?"}, True),
+    ({"type": "unknown", "message": "litellm.BudgetExceededError: Budget has been exceeded"}, True),
+    # an outage is infra too, but may pass: the next attempt still runs
+    ({"type": "unknown", "status": 503, "message": "litellm.ServiceUnavailableError"}, False),
+])
+def test_litellm_provider_errors_are_infra(err, stops):
+    res = _res()
+    agentic.summarize_opencode([json.dumps({"type": "error", "timestamp": 1, "error": err})], res)
+    assert res.error.startswith("infra: opencode error:") and res.ok is False
+    assert bool(agentic.limit_re().search(res.error)) is stops
+
+
+def test_context_overflow_is_the_models_problem():
+    steps = [json.dumps({"type": "step_finish", "timestamp": 2, "part": {
+        "tokens": {"input": 5, "output": 1, "reasoning": 0, "cache": {"read": 0, "write": 0}}}})]
+    err = {"type": "provider.invalid-request", "status": 400,
+           "message": "litellm.ContextWindowExceededError: maximum context length is 200000 tokens"}
+    res = _res()
+    agentic.summarize_opencode(steps + [json.dumps({"type": "error", "error": err})], res)
+    assert res.error is None and res.agent_error.startswith("opencode error:")
+
+
+def test_no_model_call_is_infra():
+    res = _res()
+    agentic.summarize_opencode(["sh: opencode: not found"], res)
+    assert res.error.startswith("infra: agent did not run")
+    timed = _res(timed_out=True)
+    agentic.summarize_opencode([], timed)
+    assert timed.error is None
+
+
+def test_steps_sum_tokens_cost_and_estimate():
+    ev = [{"type": "step_start", "timestamp": 1_000_000},
+          {"type": "tool_use", "timestamp": 1_010_000, "part": {"state": {
+              "time": {"start": 1_003_000, "end": 1_010_000}}}},
+          {"type": "step_finish", "timestamp": 1_012_000, "part": {"cost": 0.01, "tokens": {
+              "input": 1000, "output": 200, "reasoning": 50, "cache": {"read": 4000, "write": 0}}}},
+          {"type": "text", "timestamp": 1_013_000, "part": {"text": "Goal met."}},
+          {"type": "step_finish", "timestamp": 1_015_000, "part": {"cost": 0.02, "tokens": {
+              "input": 500, "output": 100, "reasoning": 0, "cache": {"read": 6000, "write": 10}}}}]
+    res = _res()
+    rates = {"input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 5.0}
+    agentic.summarize_opencode([json.dumps(e) for e in ev], res, rates)
+    assert res.num_turns == 2 and res.tool_calls == 1
+    assert (res.input_tokens, res.output_tokens, res.reasoning_tokens) == (1500, 350, 50)
+    assert (res.cache_read_tokens, res.cache_write_tokens) == (10000, 10)
+    assert res.cost_reported_usd == pytest.approx(0.03)
+    assert res.cost_estimate_usd == pytest.approx((1500 * 4 + 350 * 20 + 10000 * 0.2 + 10 * 5) / 1e6)
+    assert res.final_message == "Goal met." and res.error is None
+
+
+# ------------------------------------------------------------ the command ---
+def test_names_include_run_id():
+    n = agentic.names(RUN_ID)
+    for name in (n.sandbox, n.network, n.egress):
+        assert name.endswith(RUN_ID)
+    assert len({n.sandbox, n.network, n.egress}) == 3
+
+
+def _command(tmp_path, variant="high", env=()):
+    n = agentic.names(RUN_ID)
+    return agentic.opencode_command(n, tmp_path / "ws", tmp_path / "control",
+                                    config.model_ref("claude-opus-5-5", variant),
+                                    extra_env=list(env))
+
+
+def test_command_mounts_only_work_and_gate1(tmp_path):
+    cmd = _command(tmp_path)
+    mounts = [cmd[i + 1] for i, a in enumerate(cmd) if a in ("-v", "--volume", "--mount")]
+    assert mounts == [f"{tmp_path / 'ws'}:/work", f"{tmp_path / 'control'}:/gate1:ro"]
+    assert not any(".m2" in a or ".cargo" in a or ".npm" in a for a in cmd)
+
+
+def test_command_flags_variant_and_network(tmp_path):
+    cmd = _command(tmp_path)
+    assert cmd[cmd.index("--model") + 1] == "litellm/claude-opus-5-5#high"
+    assert cmd[cmd.index("--network") + 1] == f"r8-net-{RUN_ID}"
+    envs = [cmd[i + 1] for i, a in enumerate(cmd) if a == "-e"]
+    for flag in ("OPENCODE_CONFIG=/gate1/opencode.json", "OPENCODE_DISABLE_PROJECT_CONFIG=1",
+                 "OPENCODE_DISABLE_CLAUDE_CODE=1", "OPENCODE_DISABLE_AUTOUPDATE=1",
+                 "OPENCODE_DISABLE_MODELS_FETCH=1", "GATE1_POSTGRES=1",
+                 f"HTTPS_PROXY=http://r8-egress-{RUN_ID}:8888",
+                 f"GATE1_PROXY_HOST=r8-egress-{RUN_ID}", "GATE1_PROXY_PORT=8888"):
+        assert flag in envs
+    assert not any("R8_TESTS_KEY" in e for e in envs)
+    plain = _command(tmp_path, variant=None)
+    assert plain[plain.index("--model") + 1] == "litellm/claude-opus-5-5"
+
+
+def test_allow_hosts_and_mirrors(monkeypatch):
+    t = config.load_template(Path("/nonexistent"))
+    monkeypatch.delenv("R8_CARGO_MIRROR", raising=False)
+    monkeypatch.delenv("R8_MAVEN_MIRROR", raising=False)
+    assert agentic.allow_hosts(t) == ["litellm.example.internal"]
+    assert agentic.mirror_env() == {}
+    monkeypatch.setenv("R8_CARGO_MIRROR", "sparse+https://nexus.corp:8443/repository/crates/")
+    monkeypatch.setenv("R8_MAVEN_MIRROR", "https://maven.corp/repository/public/")
+    assert agentic.allow_hosts(t) == ["litellm.example.internal", "nexus.corp", "maven.corp"]
+    assert set(agentic.mirror_env()) == {"R8_CARGO_MIRROR", "R8_MAVEN_MIRROR"}
+
+
+def test_redact():
+    secrets = [KEY]
+    assert KEY not in agentic.redact(f"KEY={KEY}\n", secrets)
+    assert "sk-other0123456789" not in agentic.redact("sk-other0123456789", [])
+    assert agentic.redact("task-12345678 disk-12345678", []) == "task-12345678 disk-12345678"
+
+
+# ---------------------------------------------------------- a full attempt ---
+class FakeProc:
+    """`docker run` of the sandbox: writes the agent's work, prints a stream."""
+
+    def __init__(self, cmd, stream, work):
+        ws = Path(cmd[cmd.index("-v") + 1].split(":")[0])
+        control = Path(cmd[cmd.index("-v", cmd.index("-v") + 1) + 1].split(":")[0])
+        FakeProc.saw_config = json.loads((control / "opencode.json").read_text())
+        work(ws)
+        self.stdout = io.StringIO(stream)
+        self.returncode = 0
+
+    def wait(self, timeout=None):
+        return 0
+
+
+def _stream(leak):
+    ev = [{"type": "step_start", "timestamp": 1_000_000},
+          {"type": "tool_use", "timestamp": 1_001_000, "part": {"tool": "bash", "state": {
+              "output": f"cat /gate1/opencode.json: \"apiKey\": \"{KEY}\"" if leak else "ok",
+              "time": {"start": 1_000_100, "end": 1_000_900}}}},
+          {"type": "step_finish", "timestamp": 1_002_000, "part": {"cost": 0.5, "tokens": {
+              "input": 100, "output": 10, "reasoning": 0, "cache": {"read": 0, "write": 0}}}},
+          {"type": "text", "timestamp": 1_003_000, "part": {"text": f"done, key {KEY}"}}]
+    return "".join(json.dumps(e) + "\n" for e in ev)
+
+
+@pytest.fixture
+def r8_home(tmp_path, monkeypatch):
+    home = tmp_path / "r8"
+    home.mkdir()
+    t = json.loads((ROOT / "config" / "opencode.json").read_text())
+    t["providers"]["litellm"]["settings"] = {"baseURL": "https://litellm.corp/v1", "apiKey": KEY}
+    (home / "opencode.json").write_text(json.dumps(t))
+    monkeypatch.delenv("R8_CARGO_MIRROR", raising=False)
+    monkeypatch.delenv("R8_MAVEN_MIRROR", raising=False)
+    calls = []
+
+    def docker(*args, timeout=600):
+        calls.append(args)
+        if args[:1] == ("logs",):
+            return 0, 'CONNECT Established connection to host "litellm.corp" using file descriptor 7'
+        if args[:1] == ("run",) and "sh" in args:              # the egress probe
+            return 0, "allowed=401 blocked=000 direct=000"
+        return 0, ""
+
+    monkeypatch.setattr(agentic, "_docker_out", docker)
+    return home, calls
+
+
+def _work(ws):
+    (ws / "rust" / "src").mkdir(parents=True)
+    (ws / "rust" / "Cargo.toml").write_text('[package]\nname = "port"\n')
+    (ws / "rust" / "src" / "main.rs").write_text(f'// {KEY}\nfn main() {{}}\n')
+    (ws / "rust" / "target").mkdir()
+    (ws / "rust" / "target" / "junk").write_text("x")
+
+
+def test_key_redacted_from_record(r8_home, monkeypatch):
+    home, calls = r8_home
+    scored = []
+
+    def scorer(text, model_slug="", workdir=None):
+        scored.append((text, workdir))
+        res = ScoreResult(case_id="r8_shogun_rust", model_slug=model_slug, passed=True, score=1.0,
+                          checks=dict.fromkeys(agentic.CHECKS, True))
+        res.details.update(hidden_passed=490, hidden_total=490)
+        return res
+
+    monkeypatch.setattr(agentic.subprocess, "Popen",
+                        lambda cmd, **kw: FakeProc(cmd, _stream(leak=True), _work))
+    res = agentic.run_attempt(home, "claude-opus-5-5", "high", time_limit_s=60, rep=0,
+                              run_id=RUN_ID, scorer=scorer)
+    assert res.ok and res.passed and res.error is None
+    assert (res.hidden_passed, res.hidden_total) == (490, 490)
+    assert res.variant == "high" and res.mirror is False and res.provider == "litellm"
+    assert res.model_name == "Claude Opus 5.5" and res.egress_hosts == ["litellm.corp"]
+    # the sandbox got the key in its config; the scorer got the real code
+    assert FakeProc.saw_config["providers"]["litellm"]["settings"]["apiKey"] == KEY
+    assert KEY in scored[0][0] and "rust/target" not in scored[0][0]
+    assert str(scored[0][1]).startswith(str(home / "work"))
+    # what is left on disk: the record, its stream and port.txt, all without the key
+    out = home / "runs" / "claude-opus-5-5" / RUN_ID
+    record = out / f"claude-opus-5-5.r8_shogun_rust.{RUN_ID}.json"
+    assert record.is_file() and (out / "port.txt").is_file()
+    assert (out / f"claude-opus-5-5.r8_shogun_rust.{RUN_ID}.stream.jsonl").is_file()
+    assert "### FILE: rust/src/main.rs" in (out / "port.txt").read_text()
+    for f in home.rglob("*"):
+        if f.is_file() and f != home / "opencode.json":
+            assert KEY not in f.read_text(errors="ignore"), f
+    assert not (home / "work" / RUN_ID / "control" / "opencode.json").exists()
+    # egress: allowlist = the LiteLLM host, names carry the run id
+    run_egress = [c for c in calls if c[:2] == ("run", "-d")][0]
+    assert "R8_ALLOW_HOSTS=litellm.corp" in run_egress and f"r8-egress-{RUN_ID}" in run_egress
+    assert ("network", "create", "--internal", f"r8-net-{RUN_ID}") in calls
+
+
+def test_infra_attempt_is_recorded_unscored(r8_home, monkeypatch):
+    home, _ = r8_home
+    stream = (FIX / "opencode_stream_auth_error.jsonl").read_text()
+    monkeypatch.setattr(agentic.subprocess, "Popen",
+                        lambda cmd, **kw: FakeProc(cmd, stream, lambda ws: None))
+
+    def scorer(*a, **k):
+        raise AssertionError("an infra attempt is never scored")
+
+    res = agentic.run_attempt(home, "claude-opus-5-5", None, time_limit_s=60, run_id=RUN_ID,
+                              rep=1, scorer=scorer)
+    assert not res.ok and res.error.startswith("infra:") and res.passed is None
+    rec = home / "runs" / "claude-opus-5-5" / RUN_ID / f"claude-opus-5-5.r8_shogun_rust.{RUN_ID}.r1.json"
+    data = json.loads(rec.read_text())
+    assert data["ok"] is False and data["variant"] is None
+    assert not (rec.parent / "port.r1.txt").exists()                # nothing harvested
+
+
+def test_mirror_recorded_and_passed_through(r8_home, monkeypatch):
+    home, calls = r8_home
+    monkeypatch.setenv("R8_MAVEN_MIRROR", "https://maven.corp/repository/public/")
+    seen = {}
+
+    def popen(cmd, **kw):
+        seen["cmd"] = cmd
+        return FakeProc(cmd, _stream(leak=False), lambda ws: None)
+
+    monkeypatch.setattr(agentic.subprocess, "Popen", popen)
+    res = agentic.run_attempt(home, "claude-opus-5-5", "low", time_limit_s=60, run_id=RUN_ID,
+                              scorer=lambda *a, **k: ScoreResult(case_id="r8_shogun_rust"))
+    assert res.mirror is True
+    assert "R8_MAVEN_MIRROR=https://maven.corp/repository/public/" in seen["cmd"]
+    run_egress = [c for c in calls if c[:2] == ("run", "-d")][0]
+    assert "R8_ALLOW_HOSTS=litellm.corp,maven.corp" in run_egress
