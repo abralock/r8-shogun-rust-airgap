@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parent.parent
 FIX = Path(__file__).resolve().parent / "fixtures"
 KEY = "sk-live-abc123def456ghi789"            # what the owner pastes into opencode.json
 RUN_ID = "20261130T120000Z"
+SFX = "abc123"
+AGENT_ID = "uid=1000(agent) gid=1000(agent) groups=1000(agent)"
 
 
 def _res(**kw):
@@ -108,15 +110,18 @@ def test_steps_sum_tokens_cost_and_estimate():
 
 
 # ------------------------------------------------------------ the command ---
-def test_names_include_run_id():
-    n = agentic.names(RUN_ID)
+def test_names_include_run_id_and_attempt_suffix():
+    n = agentic.names(RUN_ID, SFX)
     for name in (n.sandbox, n.network, n.egress):
-        assert name.endswith(RUN_ID)
+        assert name.endswith(f"{RUN_ID}-{SFX}")
     assert len({n.sandbox, n.network, n.egress}) == 3
+    other = agentic.names(RUN_ID, agentic.new_suffix())
+    assert not set(n) & set(other)
+    assert len({agentic.new_suffix() for _ in range(50)}) == 50
 
 
 def _command(tmp_path, variant="high", env=()):
-    n = agentic.names(RUN_ID)
+    n = agentic.names(RUN_ID, SFX)
     return agentic.opencode_command(n, tmp_path / "ws", tmp_path / "control",
                                     config.model_ref("claude-opus-5-5", variant),
                                     extra_env=list(env))
@@ -132,13 +137,13 @@ def test_command_mounts_only_work_and_gate1(tmp_path):
 def test_command_flags_variant_and_network(tmp_path):
     cmd = _command(tmp_path)
     assert cmd[cmd.index("--model") + 1] == "litellm/claude-opus-5-5#high"
-    assert cmd[cmd.index("--network") + 1] == f"r8-net-{RUN_ID}"
+    assert cmd[cmd.index("--network") + 1] == f"r8-net-{RUN_ID}-{SFX}"
     envs = [cmd[i + 1] for i, a in enumerate(cmd) if a == "-e"]
     for flag in ("OPENCODE_CONFIG=/gate1/opencode.json", "OPENCODE_DISABLE_PROJECT_CONFIG=1",
                  "OPENCODE_DISABLE_CLAUDE_CODE=1", "OPENCODE_DISABLE_AUTOUPDATE=1",
                  "OPENCODE_DISABLE_MODELS_FETCH=1", "GATE1_POSTGRES=1",
-                 f"HTTPS_PROXY=http://r8-egress-{RUN_ID}:8888",
-                 f"GATE1_PROXY_HOST=r8-egress-{RUN_ID}", "GATE1_PROXY_PORT=8888"):
+                 f"HTTPS_PROXY=http://r8-egress-{RUN_ID}-{SFX}:8888",
+                 f"GATE1_PROXY_HOST=r8-egress-{RUN_ID}-{SFX}", "GATE1_PROXY_PORT=8888"):
         assert flag in envs
     assert not any("R8_TESTS_KEY" in e for e in envs)
     plain = _command(tmp_path, variant=None)
@@ -208,6 +213,8 @@ def r8_home(tmp_path, monkeypatch):
             return 0, 'CONNECT Established connection to host "litellm.corp" using file descriptor 7'
         if args[:1] == ("run",) and "sh" in args:              # the egress probe
             return 0, "allowed=401 blocked=000 direct=000"
+        if args[:1] == ("run",) and "id" in args:              # the sandbox's agent uid
+            return 0, AGENT_ID
         return 0, ""
 
     monkeypatch.setattr(agentic, "_docker_out", docker)
@@ -257,8 +264,10 @@ def test_key_redacted_from_record(r8_home, monkeypatch):
     assert not (home / "work" / RUN_ID / "control" / "opencode.json").exists()
     # egress: allowlist = the LiteLLM host, names carry the run id
     run_egress = [c for c in calls if c[:2] == ("run", "-d")][0]
-    assert "R8_ALLOW_HOSTS=litellm.corp" in run_egress and f"r8-egress-{RUN_ID}" in run_egress
-    assert ("network", "create", "--internal", f"r8-net-{RUN_ID}") in calls
+    tag = f"{RUN_ID}-{res.docker_suffix}"
+    assert "R8_ALLOW_HOSTS=litellm.corp" in run_egress and f"r8-egress-{tag}" in run_egress
+    assert ("network", "create", "--internal", f"r8-net-{tag}") in calls
+    assert json.loads(record.read_text())["docker_suffix"] == res.docker_suffix
 
 
 def test_infra_attempt_is_recorded_unscored(r8_home, monkeypatch):
@@ -370,3 +379,191 @@ def test_summarize_does_not_mark_an_attempt_ok():
     res = _res()
     agentic.summarize_opencode(steps, res)
     assert res.error is None and res.ok is False                # ok only once scored
+
+
+# ------------------------------------------------ final review: I1, M2, M3 ---
+def _popen_noop(monkeypatch):
+    monkeypatch.setattr(agentic.subprocess, "Popen",
+                        lambda cmd, **kw: FakeProc(cmd, _stream(leak=False), lambda ws: None))
+
+
+def _no_score(*a, **k):
+    return ScoreResult(case_id="r8_shogun_rust")
+
+
+def test_runs_in_the_same_second_get_distinct_names(r8_home, monkeypatch, tmp_path):
+    """Two R8_HOMEs, one run id (same second): no shared container or network."""
+    home, calls = r8_home
+    other = tmp_path / "r8-b"
+    other.mkdir()
+    (other / "opencode.json").write_text((home / "opencode.json").read_text())
+    _popen_noop(monkeypatch)
+    a = agentic.run_attempt(home, "claude-opus-5-5", "high", time_limit_s=60, run_id=RUN_ID,
+                            scorer=_no_score)
+    b = agentic.run_attempt(other, "claude-opus-5-5", "high", time_limit_s=60, run_id=RUN_ID,
+                            scorer=_no_score)
+    assert a.docker_suffix and b.docker_suffix and a.docker_suffix != b.docker_suffix
+    nets = [c[-1] for c in calls if c[:2] == ("network", "create")]
+    assert nets == [f"r8-net-{RUN_ID}-{a.docker_suffix}", f"r8-net-{RUN_ID}-{b.docker_suffix}"]
+    egresses = [c[c.index("--name") + 1] for c in calls if c[:2] == ("run", "-d")]
+    assert len(set(egresses)) == 2
+
+
+@pytest.mark.parametrize("fail_at", ["network", "egress"])
+def test_name_collision_never_removes_the_other_runs_resources(r8_home, monkeypatch, fail_at):
+    """A create that fails (the name belongs to another run) is not ours to remove."""
+    home, calls = r8_home
+    base = agentic._docker_out
+
+    def docker(*args, timeout=600):
+        if fail_at == "network" and args[:2] == ("network", "create"):
+            calls.append(args)
+            return 1, f"Error response from daemon: network with name {args[-1]} already exists"
+        if fail_at == "egress" and args[:2] == ("run", "-d"):
+            calls.append(args)
+            return 125, "Conflict. The container name is already in use by container 0123abcd"
+        return base(*args, timeout=timeout)
+
+    monkeypatch.setattr(agentic, "_docker_out", docker)
+
+    def popen(cmd, **kw):
+        raise AssertionError("no sandbox may start")
+
+    monkeypatch.setattr(agentic.subprocess, "Popen", popen)
+    res = agentic.run_attempt(home, "claude-opus-5-5", "high", time_limit_s=60, run_id=RUN_ID,
+                              scorer=_no_score)
+    assert not res.ok and res.error.startswith("infra:")
+    n = agentic.names(RUN_ID, res.docker_suffix)
+    removed = [c for c in calls if c[:2] == ("rm", "-f")]
+    assert not [c for c in removed if n.sandbox in c or n.egress in c]
+    net_rm = [c for c in calls if c[:2] == ("network", "rm")]
+    if fail_at == "network":
+        assert net_rm == []
+    else:                                       # our network was created: only it goes
+        assert net_rm == [("network", "rm", n.network)]
+
+
+def test_teardown_removes_only_what_this_attempt_created(monkeypatch):
+    calls = []
+    monkeypatch.setattr(agentic, "_docker_out", lambda *a, **k: calls.append(a) or (0, ""))
+    n = agentic.names(RUN_ID, SFX)
+    agentic.teardown(n, agentic.Created())
+    assert calls == []
+    made = agentic.Created(network=True, egress=True, sandbox=True)
+    agentic.teardown(n, made)
+    assert calls == [("rm", "-f", n.sandbox, n.egress), ("network", "rm", n.network)]
+    agentic.teardown(n, made)                     # a second teardown removes nothing again
+    assert len(calls) == 2
+
+
+def test_control_dir_and_key_file_are_private_to_the_agent_user(r8_home, monkeypatch):
+    home, calls = r8_home
+    chowns = []
+    monkeypatch.setattr(agentic.os, "chown",
+                        lambda path, uid, gid, **kw: chowns.append((Path(path), uid, gid)))
+    seen = {}
+
+    def popen(cmd, **kw):
+        control = Path(cmd[cmd.index("-v", cmd.index("-v") + 1) + 1].split(":")[0])
+        seen["dir"] = control.stat().st_mode & 0o777
+        seen["key"] = (control / "opencode.json").stat().st_mode & 0o777
+        seen["control"] = control
+        return FakeProc(cmd, _stream(leak=False), lambda ws: None)
+
+    monkeypatch.setattr(agentic.subprocess, "Popen", popen)
+    agentic.run_attempt(home, "claude-opus-5-5", "high", time_limit_s=60, run_id=RUN_ID,
+                        scorer=_no_score)
+    assert seen["dir"] == 0o700 and seen["key"] == 0o400
+    control = seen["control"]
+    assert (control, 1000, 1000) in chowns and (control / "opencode.json", 1000, 1000) in chowns
+    # the uid comes from the sandbox image itself
+    assert [c for c in calls if c[:1] == ("run",) and "--entrypoint" in c
+            and c[c.index("--entrypoint") + 1] == "id" and c[-1] == "agent"]
+
+
+def test_agent_uid_unknown_is_infra(r8_home, monkeypatch):
+    home, calls = r8_home
+    base = agentic._docker_out
+    monkeypatch.setattr(agentic, "_docker_out", lambda *a, **k: (
+        (125, "Unable to find image") if a[:1] == ("run",) and "id" in a else base(*a, **k)))
+    _popen_noop(monkeypatch)
+    res = agentic.run_attempt(home, "claude-opus-5-5", "high", time_limit_s=60, run_id=RUN_ID,
+                              scorer=_no_score)
+    assert not res.ok and "agent" in res.error and res.error.startswith("infra:")
+
+
+def test_outputs_get_the_owner_of_r8_home(r8_home, monkeypatch):
+    home, _ = r8_home
+    chowns = []
+
+    def chown(path, uid, gid, **kw):
+        chowns.append((Path(path), uid, gid))
+        if uid == 4242 and Path(path).name == "port.txt":
+            raise PermissionError("best effort: ignored")
+
+    monkeypatch.setattr(agentic.os, "chown", chown)
+    monkeypatch.setattr(agentic, "_owner", lambda path: (4242, 4243))
+    monkeypatch.setattr(agentic.subprocess, "Popen",
+                        lambda cmd, **kw: FakeProc(cmd, _stream(leak=False), _work))
+    res = agentic.run_attempt(home, "claude-opus-5-5", "high", time_limit_s=60, run_id=RUN_ID,
+                              scorer=_no_score)
+    assert res.error is None
+    mine = {p for p, uid, gid in chowns if (uid, gid) == (4242, 4243)}
+    out = agentic.record_path(home, "claude-opus-5-5", RUN_ID, 0)
+    for p in (out, out.with_suffix(".stream.jsonl"), out.parent / "port.txt", out.parent,
+              home / "runs" / "claude-opus-5-5", home / "runs", home / "work"):
+        assert p in mine, p
+    assert home not in mine and home / "opencode.json" not in mine
+
+
+def test_probe_url_is_an_argument_not_shell_text(monkeypatch):
+    t = json.loads((ROOT / "config" / "opencode.json").read_text())
+    evil = "https://litellm.corp/v1'; touch /tmp/pwned; echo '"
+    t["providers"]["litellm"]["settings"] = {"baseURL": evil, "apiKey": KEY}
+    calls = []
+
+    def docker(*args, timeout=600):
+        calls.append(args)
+        return 0, "allowed=401 blocked=000 direct=000"
+
+    monkeypatch.setattr(agentic, "_docker_out", docker)
+    agentic.check_egress(agentic.names(RUN_ID, SFX), t)
+    [probe] = calls
+    script = probe[probe.index("-c") + 1]
+    assert evil not in script and "pwned" not in script
+    assert probe[probe.index("-c") + 2:] == ("probe", evil, agentic.EGRESS_PROBE_BLOCKED)
+
+
+def test_cargo_mirror_reaches_the_scorer_and_the_record(r8_home, monkeypatch):
+    home, _ = r8_home
+    url = "sparse+https://nexus.corp/repository/crates/"
+    monkeypatch.setenv("R8_CARGO_MIRROR", url)
+    monkeypatch.setattr(agentic.subprocess, "Popen",
+                        lambda cmd, **kw: FakeProc(cmd, _stream(leak=False), _work))
+    seen = []
+
+    def scorer(text, model_slug="", workdir=None, **kw):
+        seen.append(kw.get("cargo_mirror"))
+        return ScoreResult(case_id="r8_shogun_rust", passed=False, score=0.0)
+
+    res = agentic.run_attempt(home, "claude-opus-5-5", "high", time_limit_s=60, run_id=RUN_ID,
+                              scorer=scorer)
+    assert seen == [url] and res.cargo_mirror == url and res.mirror is True
+    # r8 score later, without the variable: the record still says which mirror
+    monkeypatch.delenv("R8_CARGO_MIRROR")
+    rec = agentic.record_path(home, "claude-opus-5-5", RUN_ID, 0)
+    agentic.rescore(rec, home, scorer=scorer)
+    assert seen[-1] == url
+
+
+def test_no_cargo_mirror_scorer_gets_no_extra_argument(r8_home, monkeypatch):
+    home, _ = r8_home
+    monkeypatch.setattr(agentic.subprocess, "Popen",
+                        lambda cmd, **kw: FakeProc(cmd, _stream(leak=False), _work))
+
+    def scorer(text, model_slug="", workdir=None):     # the old signature still works
+        return ScoreResult(case_id="r8_shogun_rust", passed=False, score=0.0)
+
+    res = agentic.run_attempt(home, "claude-opus-5-5", "high", time_limit_s=60, run_id=RUN_ID,
+                              scorer=scorer)
+    assert res.ok and res.cargo_mirror is None

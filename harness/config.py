@@ -37,6 +37,7 @@ DENIED_ACTIONS = ("subagent", "webfetch", "websearch")
 # opencode from reading it by itself (checked in r8-sandbox, Task 5).
 INSTRUCTIONS = ["/gate1/system.md", "/work/AGENTS.md"]
 _ENV_REF_RE = re.compile(r"^\{env:([A-Za-z_][A-Za-z0-9_]*)\}$")
+_ENV_ANY_RE = re.compile(r"\{env:([A-Za-z_][A-Za-z0-9_]*)\}")
 MIN_SECRET_LEN = 8
 
 
@@ -164,14 +165,25 @@ def _api_key(template: dict) -> str | None:
     return key if isinstance(key, str) and key else None
 
 
+def _strings(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _strings(v)]
+    if isinstance(value, list):
+        return [s for v in value for s in _strings(v)]
+    return []
+
+
 def env_refs(template: dict) -> list[str]:
-    """Environment variables the provider settings name as `{env:NAME}`: they
-    are passed to the sandbox by name."""
-    out = []
-    for v in provider(template)["settings"].values():
-        m = _ENV_REF_RE.match(v) if isinstance(v, str) else None
-        if m and m.group(1) not in out:
-            out.append(m.group(1))
+    """Environment variables the litellm provider names as `{env:NAME}`
+    (anywhere in it: settings.apiKey, a header, ...): they are passed to the
+    sandbox by name, and doctor checks that each is set."""
+    out: list[str] = []
+    for text in _strings(provider(template)):
+        for name in _ENV_ANY_RE.findall(text):
+            if name not in out:
+                out.append(name)
     return out
 
 

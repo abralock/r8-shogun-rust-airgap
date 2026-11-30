@@ -42,6 +42,8 @@ class FakeDocker:
                 return result
         if "--list" in args:
             return 0, "490"
+        if args[:1] == ("run",) and "--entrypoint" in args and "id" in args:
+            return 0, "uid=1000(agent) gid=1000(agent) groups=1000(agent)"
         return 0, "27.0.1"
 
 
@@ -294,3 +296,58 @@ def test_run_removes_a_key_left_by_a_killed_run(home, monkeypatch):
         model_slug="m", model_name="m", run_id=k["run_id"], ok=True, passed=False))
     assert cli.main(["run", "--model", "litellm/claude-opus-5-5"]) == 0
     assert not stale.exists()
+
+
+# ------------------------------------------------------ final review: M3-M5 ---
+def test_status_lines_are_redacted(home, monkeypatch, capsys):
+    _install(monkeypatch, FakeDocker())
+
+    def attempt(r8_home, model_id, variant, time_limit_s=28800, rep=0, **kw):
+        return agentic.AgenticResult(
+            model_slug=model_id, model_name="x", run_id=kw["run_id"], rep=rep, ok=False,
+            error="infra: opencode error: provider.auth: key sk-test-key-for-cli rejected "
+                  "(status 401)")
+
+    monkeypatch.setattr(agentic, "run_attempt", attempt)
+    assert cli.main(["run", "--model", "litellm/claude-opus-5-5"]) == 1
+    out = capsys.readouterr().out
+    assert "attempt 1/1" in out and "stopping" in out
+    assert "sk-test-key-for-cli" not in out and "[REDACTED]" in out
+
+
+def test_doctor_requires_env_vars_the_template_names(home, monkeypatch, capsys):
+    t = json.loads((home / "opencode.json").read_text())
+    t["providers"]["litellm"]["settings"]["apiKey"] = "{env:R8_UNIT_LLM_KEY}"
+    (home / "opencode.json").write_text(json.dumps(t))
+    monkeypatch.delenv("R8_UNIT_LLM_KEY", raising=False)
+    _install(monkeypatch, FakeDocker())
+    assert cli.main(["doctor"]) == 2
+    want = (f"FAIL opencode.json template: {{env:R8_UNIT_LLM_KEY}} in {home / 'opencode.json'} "
+            f"but R8_UNIT_LLM_KEY is not set (pass -e R8_UNIT_LLM_KEY)")
+    assert want in capsys.readouterr().out.splitlines()
+    monkeypatch.setenv("R8_UNIT_LLM_KEY", "sk-from-the-env-0123")
+    assert cli.main(["doctor"]) == 0
+
+
+def test_leaderboard_and_lock_get_the_owner_of_r8_home(home, monkeypatch):
+    chowns = []
+    monkeypatch.setattr(agentic.os, "chown",
+                        lambda path, uid, gid, **kw: chowns.append((Path(path), uid, gid)))
+    monkeypatch.setattr(agentic, "_owner", lambda path: (4242, 4243))
+    cli.write_leaderboard(home)
+    assert (home / "LEADERBOARD.md", 4242, 4243) in chowns
+    lock = cli.acquire_lock(home)
+    lock.close()
+    assert (home / ".r8.lock", 4242, 4243) in chowns
+
+
+def test_chown_failure_is_ignored(home, monkeypatch, capsys):
+    def chown(*a, **k):
+        raise PermissionError("not root")
+
+    monkeypatch.setattr(agentic.os, "chown", chown)
+    monkeypatch.setattr(agentic, "_owner", lambda path: (4242, 4243))
+    monkeypatch.setenv("R8_DEBUG", "1")
+    cli.write_leaderboard(home)
+    assert (home / "LEADERBOARD.md").is_file()
+    assert "could not give" in capsys.readouterr().err

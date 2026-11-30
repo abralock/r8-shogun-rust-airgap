@@ -7,7 +7,8 @@ airgapped VM and drives the host's Docker through the mounted socket, so every
 path it mounts lives under R8_HOME, which is mounted at the same path on the
 host.
 
-Per attempt (container, network and egress names carry the run id):
+Per attempt (container, network and egress names carry the run id and a
+random per-attempt suffix, so runs in other R8_HOMEs never share a name):
 
 1. an internal Docker network and the r8-egress proxy on it, whose allowlist
    is the LiteLLM host (plus the Nexus hosts when R8_CARGO_MIRROR /
@@ -21,8 +22,11 @@ Per attempt (container, network and egress names carry the run id):
    R8_HOME/runs/<model>/<run_id>/, every line redacted of the LiteLLM key.
 
 The key is in the per-attempt opencode config, in a control dir under
-R8_HOME/work/<run_id>/control mounted read-only at /gate1; that file is
-deleted as soon as the session ends. An attempt that never reached the model
+R8_HOME/work/<run_id>/control mounted read-only at /gate1 (the dir 0700 and
+the file 0400, both owned by the sandbox's `agent` user); that file is
+deleted as soon as the session ends. Teardown removes only the network and
+containers this attempt created. What the runner (root) writes under R8_HOME
+is given R8_HOME's owner. An attempt that never reached the model
 (auth, rate limit, LiteLLM unreachable…) is an infra error: ok=false, error
 "infra: …", never scored or ranked.
 """
@@ -36,6 +40,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -65,6 +70,7 @@ EGRESS_GRACE_S = 600
 NO_PROXY = "localhost,127.0.0.1,::1"
 EGRESS_PROBE_BLOCKED = "https://example.com/"
 OPENCODE_VERSION_LABEL = "r8.opencode.version"
+AGENT_USER = "agent"                     # the sandbox user opencode runs as
 MIRROR_ENVS = ("R8_CARGO_MIRROR", "R8_MAVEN_MIRROR")
 IMAGES = {                               # kind -> (override env, published image)
     "sandbox": ("R8_SANDBOX_IMAGE", "ghcr.io/abralock/r8-sandbox:v1.0.0"),
@@ -216,6 +222,8 @@ class AgenticResult:
     effort_override: str | None = None          # = variant (SRC's name for it)
     reasoning_requested: dict[str, Any] | None = None
     mirror: bool = False                        # R8_CARGO_MIRROR / R8_MAVEN_MIRROR set
+    cargo_mirror: str | None = None             # R8_CARGO_MIRROR (the scorer fetches from it)
+    docker_suffix: str | None = None            # this attempt's container/network name suffix
     time_limit_s: int = DEFAULT_TIME_LIMIT_S
     time_limit_told: bool = False
     track: str | None = None
@@ -265,6 +273,12 @@ def new_run_id() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
+def new_suffix() -> str:
+    """Per attempt: the run id has 1 s resolution and is shared by every
+    R8_HOME, Docker names are global to the host."""
+    return uuid.uuid4().hex[:6]
+
+
 def _slug(model_id: str) -> str:
     return model_id.replace("/", "__")
 
@@ -294,6 +308,41 @@ def redact(text: str, secrets: list[str]) -> str:
         for form in {value, json.dumps(value)[1:-1]}:
             text = text.replace(form, "[REDACTED]")
     return _SK_RE.sub("sk-[REDACTED]", text)
+
+
+def debug(message: str) -> None:
+    if os.environ.get("R8_DEBUG"):
+        print(f"debug: {message}", file=sys.stderr, flush=True)
+
+
+# --------------------------------------------------------------------------- #
+# Ownership under R8_HOME                                                      #
+# --------------------------------------------------------------------------- #
+def _owner(path: Path) -> tuple[int, int]:
+    st = os.stat(path)
+    return st.st_uid, st.st_gid
+
+
+def own_like_home(home: Path, path: Path, recursive: bool = True) -> None:
+    """Give `path` (and, if a dir, what is in it), plus its parents below
+    R8_HOME, the uid/gid that owns R8_HOME: the runner is root, the owner is
+    not. Best effort: a failure is only noted in debug output."""
+    home, path = Path(home), Path(path)
+    try:
+        uid, gid = _owner(home)
+        path.relative_to(home)
+    except (OSError, ValueError):
+        return
+    targets = [q for q in path.parents if q != home and home in q.parents][::-1] + [path]
+    if recursive and path.is_dir() and not path.is_symlink():
+        targets += sorted(path.rglob("*"))
+    for t in targets:
+        try:
+            st = os.lstat(t)
+            if (st.st_uid, st.st_gid) != (uid, gid):
+                os.chown(t, uid, gid, follow_symlinks=False)
+        except OSError as exc:
+            debug(f"could not give {t} to {uid}:{gid}: {exc}")
 
 
 def write_redacted(path: Path, text: str, secrets: list[str]) -> None:
@@ -327,8 +376,19 @@ class Names(NamedTuple):
     egress: str
 
 
-def names(run_id: str) -> Names:
-    return Names(f"r8-sandbox-{run_id}", f"r8-net-{run_id}", f"r8-egress-{run_id}")
+def names(run_id: str, suffix: str) -> Names:
+    tag = f"{run_id}-{suffix}"
+    return Names(f"r8-sandbox-{tag}", f"r8-net-{tag}", f"r8-egress-{tag}")
+
+
+@dataclass
+class Created:
+    """What this attempt itself created. Teardown removes only these, so a
+    create that failed because the name was taken never costs another run its
+    network or containers."""
+    network: bool = False
+    egress: bool = False
+    sandbox: bool = False
 
 
 def _mirror_host(value: str) -> str | None:
@@ -394,35 +454,45 @@ class InfraError(RuntimeError):
     pass
 
 
-def start_egress(n: Names, hosts: list[str], cap_s: int | None = None) -> None:
+def start_egress(n: Names, hosts: list[str], cap_s: int | None = None,
+                 created: Created | None = None) -> Created:
     """The internal network and the proxy on it. With `cap_s` the proxy exits
-    by itself after that many seconds (busybox timeout in r8-egress)."""
+    by itself after that many seconds (busybox timeout in r8-egress). Each
+    successful create is marked in `created`; nothing existing is removed."""
+    created = created if created is not None else Created()
     rc, out = _docker_out("network", "create", "--internal", n.network)
     if rc:
         raise InfraError(f"could not create the sandbox network {n.network}: {out[-300:]}")
-    _docker_out("rm", "-f", n.egress)
+    created.network = True
     capped = (["--entrypoint", "timeout", image("egress"), "-s", "TERM", "-k", "30",
                str(cap_s), EGRESS_ENTRYPOINT] if cap_s else [image("egress")])
     rc, out = _docker_out("run", "-d", "--rm", "--name", n.egress,
                           "-e", f"R8_ALLOW_HOSTS={','.join(hosts)}", *capped)
     if not rc:
+        created.egress = True
         rc, out = _docker_out("network", "connect", n.network, n.egress)
     if rc:
         raise InfraError(f"could not start the egress proxy: {out[-300:]}")
+    return created
+
+
+# The URLs arrive as $1 (LiteLLM) and $2 (a host the proxy must refuse), never
+# as shell text, so a quote in the template's baseURL cannot break or extend it.
+EGRESS_PROBE = ('a=$(curl -sk -o /dev/null -w "%{http_code}" --max-time 20 "$1"); '
+                'b=$(curl -sk -o /dev/null -w "%{http_code}" --max-time 20 "$2"); '
+                'c=$(curl -sk -o /dev/null -w "%{http_code}" --max-time 10 --noproxy "*" "$1"); '
+                'echo "allowed=$a blocked=$b direct=$c"')
 
 
 def check_egress(n: Names, template: dict) -> None:
     """From a sandbox container: LiteLLM answers through the proxy (any HTTP
     status), another host is refused, and nothing gets out directly."""
     url = config.base_url(template)
-    probe = (f'a=$(curl -sk -o /dev/null -w "%{{http_code}}" --max-time 20 {url}); '
-             f'b=$(curl -sk -o /dev/null -w "%{{http_code}}" --max-time 20 {EGRESS_PROBE_BLOCKED}); '
-             f'c=$(curl -sk -o /dev/null -w "%{{http_code}}" --max-time 10 --noproxy "*" {url}); '
-             f'echo "allowed=$a blocked=$b direct=$c"')
     ok, out = False, ""
     for _ in range(3):                         # the proxy may need a moment to listen
         rc, out = _docker_out("run", "--rm", *_network_args(n), "--entrypoint", "sh",
-                              image("sandbox"), "-c", probe, timeout=120)
+                              image("sandbox"), "-c", EGRESS_PROBE, "probe", url,
+                              EGRESS_PROBE_BLOCKED, timeout=120)
         got = dict(kv.split("=", 1) for kv in re.findall(r"\b(?:allowed|blocked|direct)=\d+", out))
         ok = (got.get("allowed", "000") != "000" and got.get("blocked") == "000"
               and got.get("direct") == "000")
@@ -442,9 +512,47 @@ def egress_since(n: Names, since: float) -> tuple[list[str], list[str]]:
     return (sorted(set(_EGRESS_OK_RE.findall(log))), sorted(set(_EGRESS_REFUSED_RE.findall(log))))
 
 
-def teardown(n: Names) -> None:
-    _docker_out("rm", "-f", n.sandbox, n.egress)
-    _docker_out("network", "rm", n.network)
+def teardown(n: Names, created: Created) -> None:
+    """Remove what this attempt created, and only that."""
+    mine = [name for name, made in ((n.sandbox, created.sandbox), (n.egress, created.egress))
+            if made]
+    if mine:
+        _docker_out("rm", "-f", *mine)
+    if created.network:
+        _docker_out("network", "rm", n.network)
+    created.sandbox = created.egress = created.network = False
+
+
+def agent_ids(sandbox_image: str) -> tuple[int, int]:
+    """The uid/gid of the sandbox's `agent` user, read from the image itself."""
+    rc, out = _docker_out("run", "--rm", "--network", "none", "--entrypoint", "id",
+                          sandbox_image, AGENT_USER, timeout=300)
+    m = re.search(r"uid=(\d+)\S*\s+gid=(\d+)", out)
+    if rc or not m:
+        raise InfraError(f"could not read the {AGENT_USER} uid from {sandbox_image}: {out[-200:]}")
+    return int(m.group(1)), int(m.group(2))
+
+
+def write_key_file(control: Path, data: dict, ids: tuple[int, int]) -> Path:
+    """control/opencode.json (it holds the key): the file 0400 and its dir
+    0700, both owned by the sandbox's agent user, who reads it via the /gate1
+    read-only mount. Nobody else on the host can read it."""
+    control.chmod(0o700)
+    key_file = control / "opencode.json"
+    fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps(data, indent=2))
+    os.chmod(key_file, 0o400)
+    try:
+        os.chown(key_file, *ids)
+        os.chown(control, *ids)
+    except OSError as exc:                          # not root: only on a developer's machine
+        os.chmod(control, 0o755)
+        os.chmod(key_file, 0o444)
+        print(f"note: could not give {control} to uid {ids[0]} ({exc}); the per-attempt "
+              "config is readable by other local users for this attempt", file=sys.stderr,
+              flush=True)
+    return key_file
 
 
 def agent_version() -> str | None:
@@ -617,12 +725,16 @@ def default_scorer() -> Callable:
     return r8_scorer.score
 
 
-def score_text(text: str, model_id: str, workdir: Path, scorer: Callable | None = None):
+def score_text(text: str, model_id: str, workdir: Path, scorer: Callable | None = None,
+               cargo_mirror: str | None = None):
     """Score a harvested answer in a work dir under R8_HOME (the scorer mounts
-    host paths), then clear it (cargo's target/ belongs to root)."""
+    host paths), then clear it (cargo's target/ belongs to root). A run made
+    with R8_CARGO_MIRROR is scored with it: the scorer fetches the crates from
+    it first, then builds offline."""
     workdir.mkdir(parents=True, exist_ok=True)
+    extra = {"cargo_mirror": cargo_mirror} if cargo_mirror else {}
     try:
-        return (scorer or default_scorer())(text, model_slug=model_id, workdir=workdir)
+        return (scorer or default_scorer())(text, model_slug=model_id, workdir=workdir, **extra)
     finally:
         if (workdir / "rust" / "target").exists():
             _docker_out("run", "--rm", "--network", "none", "-v", f"{workdir}:/t",
@@ -670,11 +782,14 @@ def run_attempt(r8_home: Path, model_id: str, variant: str | None,
     config.validate(template, model_id, variant)
     secrets = config.secrets(template)
     mirrors = mirror_env()
-    n = names(run_id)
+    suffix = new_suffix()
+    n = names(run_id, suffix)
+    created = Created()
     res = AgenticResult(model_slug=model_id, model_name=config.display_name(template, model_id),
                         run_id=run_id, rep=rep, variant=variant, effort_override=variant,
                         reasoning_requested={"variant": variant} if variant else None,
-                        mirror=bool(mirrors), time_limit_s=time_limit_s, goal=GOAL,
+                        mirror=bool(mirrors), cargo_mirror=mirrors.get("R8_CARGO_MIRROR"),
+                        docker_suffix=suffix, time_limit_s=time_limit_s, goal=GOAL,
                         image=image("sandbox"), created_at=time.time())
     out = record_path(r8_home, model_id, run_id, rep)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -683,17 +798,18 @@ def run_attempt(r8_home: Path, model_id: str, variant: str | None,
     remove_tree(ws)
     remove_tree(control)
     ws.mkdir(parents=True)
-    control.mkdir(parents=True)
+    control.mkdir(parents=True, mode=0o700)
+    own_like_home(r8_home, r8_home / "work", recursive=False)
     key_file = control / "opencode.json"
     snaps: list[tuple[int, str]] = []
     stage = "setup"                                 # setup | session | scoring
     try:
         (control / "prompt.txt").write_text(f"/goal {GOAL}", encoding="utf-8")
         (control / "system.md").write_text(system_text(), encoding="utf-8")
-        key_file.write_text(json.dumps(config.render_attempt_config(template, model_id, variant),
-                                       indent=2), encoding="utf-8")
+        write_key_file(control, config.render_attempt_config(template, model_id, variant),
+                       agent_ids(image("sandbox")))
         res.agent_version = agent_version()
-        start_egress(n, allow_hosts(template), time_limit_s + EGRESS_GRACE_S)
+        start_egress(n, allow_hosts(template), time_limit_s + EGRESS_GRACE_S, created)
         check_egress(n, template)
         extra = [f"{k}={v}" for k, v in mirrors.items()] + config.env_refs(template)
         cmd = opencode_command(n, ws, control, config.model_ref(model_id, variant), extra_env=extra)
@@ -702,6 +818,8 @@ def run_attempt(r8_home: Path, model_id: str, variant: str | None,
         lines: list[str] = []
         t0 = time.monotonic()
         with open(out.with_suffix(".stream.jsonl"), "w", encoding="utf-8") as log:
+            # the name is this attempt's own: its network (same suffix) was just created
+            created.sandbox = True
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                     stdin=subprocess.DEVNULL, text=True, env=_popen_env(template))
 
@@ -742,11 +860,12 @@ def run_attempt(r8_home: Path, model_id: str, variant: str | None,
             res.error = res.error or f"infra: agent did not run (exit {proc.returncode}): {tail[-400:]}"
         res.output_text = answer_from(snapshot(ws))
         res.files_changed = res.output_text.count("### FILE:") + res.output_text.count("### BINARY:")
-        teardown(n)
+        teardown(n, created)
         if res.error is None:
             # ok only once scored: an interrupted scoring is never ranked
             stage = "scoring"
-            scored = score_text(res.output_text, model_id, base / "score", scorer)
+            scored = score_text(res.output_text, model_id, base / "score", scorer,
+                                res.cargo_mirror)
             if (why := scoring_infra(scored)) is not None:
                 res.error = f"infra: scoring: {why}"
             else:
@@ -756,7 +875,8 @@ def run_attempt(r8_home: Path, model_id: str, variant: str | None,
                         res.snapshots.append({"at_s": at_s, "passed": False, "score": 0.0,
                                               "checks": {}, "reason": "nothing delivered yet"})
                         continue
-                    s = score_text(text, model_id, base / f"score-{at_s}", scorer)
+                    s = score_text(text, model_id, base / f"score-{at_s}", scorer,
+                                   res.cargo_mirror)
                     res.snapshots.append({"at_s": at_s, "passed": bool(s.passed), "score": s.score,
                                           "checks": dict(s.checks), "reason": s.reason})
                 res.ok = True
@@ -768,7 +888,7 @@ def run_attempt(r8_home: Path, model_id: str, variant: str | None,
             res.error = ("infra: scoring: interrupted before scoring finished (r8 score rescores it)"
                          if stage == "scoring" else "infra: interrupted before the attempt finished")
         key_file.unlink(missing_ok=True)
-        teardown(n)
+        teardown(n, created)
         write_record(out, res, secrets)
         if res.output_text:
             write_redacted(port_path(out, rep), res.output_text, secrets)
@@ -778,6 +898,7 @@ def run_attempt(r8_home: Path, model_id: str, variant: str | None,
             base.rmdir()
         except OSError:
             pass
+        own_like_home(r8_home, out.parent)
     return res
 
 
@@ -793,7 +914,8 @@ def rescore(record: Path, r8_home: Path, scorer: Callable | None = None,
     if not text.strip():
         raise InfraError(f"{record}: no harvested answer (output_text or port.txt)")
     workdir = Path(r8_home) / "work" / f"rescore-{uuid.uuid4().hex[:8]}"
-    scored = score_text(text, data.get("model_slug") or "", workdir, scorer)
+    mirror = os.environ.get("R8_CARGO_MIRROR") or data.get("cargo_mirror")
+    scored = score_text(text, data.get("model_slug") or "", workdir, scorer, mirror)
     if (why := scoring_infra(scored)) is not None:
         raise InfraError(f"scoring: {why}")
     before = {k: data.get(k) for k in ("passed", "reason", "checks", "score",
@@ -804,4 +926,5 @@ def rescore(record: Path, r8_home: Path, scorer: Callable | None = None,
     data.setdefault("rescored", []).append(
         {"at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "before": before})
     write_record(record, data, secrets or [])
+    own_like_home(Path(r8_home), record, recursive=False)
     return data

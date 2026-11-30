@@ -129,6 +129,12 @@ def _check_template(d: Doctor, home: Path, model_id: str | None, variant: str | 
                f"{config.source(t)}: {'; '.join(problems)} (put the LiteLLM baseURL and key "
                f"in {home / 'opencode.json'})")
         return
+    unset = [name for name in config.env_refs(t) if not os.environ.get(name)]
+    if unset:
+        d.fail("opencode.json template", "; ".join(
+            f"{{env:{name}}} in {config.source(t)} but {name} is not set (pass -e {name})"
+            for name in unset))
+        return
     what = f"{config.model_ref(model_id, variant)} " if model_id else ""
     d.ok("opencode.json template", f"{what}via {config.litellm_host(t)} ({config.source(t)})")
 
@@ -198,6 +204,7 @@ def acquire_lock(home: Path) -> IO | None:
     f.truncate()
     f.write(f"{os.getpid()}\n")
     f.flush()
+    agentic.own_like_home(home, home / ".r8.lock", recursive=False)
     return f
 
 
@@ -245,6 +252,7 @@ def _secrets(home: Path) -> list[str]:
 def write_leaderboard(home: Path) -> str:
     text = leaderboard.render(leaderboard.load_records(home))
     agentic.write_redacted(home / "LEADERBOARD.md", text, _secrets(home))
+    agentic.own_like_home(home, home / "LEADERBOARD.md", recursive=False)
     return (home / "LEADERBOARD.md").read_text(encoding="utf-8")
 
 
@@ -266,6 +274,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     try:
         remove_stale_keys(home)
         template = config.load_template(home)
+        secrets = config.secrets(template)
         run_id = agentic.new_run_id()
         print(f"r8 run {run_id}: {config.model_ref(model_id, args.variant)}, "
               f"{args.attempts} attempt(s), time limit {args.time_limit / 3600:g} h", flush=True)
@@ -280,8 +289,10 @@ def cmd_run(args: argparse.Namespace) -> int:
                       "as infra", flush=True)
                 write_leaderboard(home)
                 return 130
-            status = ((r.error or "infra")[:200] if not r.ok else
-                      "PASS" if r.passed else f"FAIL ({(r.reason or '')[:120]})")
+            error = agentic.redact(r.error or "infra", secrets)
+            status = (error[:200] if not r.ok else
+                      "PASS" if r.passed else
+                      f"FAIL ({agentic.redact(r.reason or '', secrets)[:120]})")
             print(f"  attempt {rep + 1}/{args.attempts}: {r.latency_s / 60:.1f} min, "
                   f"{r.num_turns or 0} turns{' [time limit]' if r.timed_out else ''}  {status}",
                   flush=True)
@@ -291,7 +302,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 infra = True
                 if r.error and agentic.limit_re().search(r.error):
                     print(f"stopping: every later attempt would fail the same way: "
-                          f"{r.error[:160]}", flush=True)
+                          f"{error[:160]}", flush=True)
                     break
         write_leaderboard(home)
         print(f"wrote {home / 'LEADERBOARD.md'}", flush=True)
