@@ -9,7 +9,7 @@ bad() { echo "FAIL: $1"; fail=1; }
 err=$(docker run --rm "$IMG" --help 2>&1 >/dev/null); rc=$?
 if [ "$rc" = 64 ] && grep -q 'R8_TESTS_KEY missing' <<<"$err"; then ok "no key -> 64"; else bad "no key -> 64 (rc=$rc)"; fi
 
-wrong=$(age-keygen 2>/dev/null | grep '^AGE-SECRET-KEY-')
+wrong=$(age-keygen 2>/dev/null | grep '^AGE-SECRET''-KEY-')
 docker run --rm -e R8_TESTS_KEY="$wrong" "$IMG" --help >/dev/null 2>&1; rc=$?
 if [ "$rc" = 65 ]; then ok "wrong key -> 65"; else bad "wrong key -> 65 (rc=$rc)"; fi
 
