@@ -25,6 +25,14 @@ private network:
 score = the share of hidden scenarios passed (a partial port shows how far
 it got); passed = all 9 checks.
 
+With R8_CARGO_MIRROR (the run let the agent use the Nexus crate mirror), the
+crates are first fetched from that mirror, `cargo fetch --locked` and nothing
+else (no build script, no test), in r8-scorer-rust on a network with a route
+out; the registry cache it fills (a per-score dir mounted at
+$CARGO_HOME/registry) is then used by the build and test steps, which run
+offline on the internal network as without a mirror. details.cargo_mirror is
+set; the cache is deleted afterwards.
+
 Usage:
     python -m scorers.r8_scorer --output-file <answer.txt>
     python -m scorers.r8_scorer --selftest       (a stub service: the pipeline works)
@@ -55,6 +63,13 @@ TEST_IMAGE = os.environ.get("R8_TEST_IMAGE", "ghcr.io/abralock/r8-tests:v1.0.0")
 PG_IMAGE = os.environ.get("R8_PG_IMAGE", "ghcr.io/abralock/r8-postgres:17-alpine")
 BUILD_TIMEOUT_S = 2400
 TEST_TIMEOUT_S = 1800
+FETCH_TIMEOUT_S = 1800
+CARGO_HOME = "/usr/local/cargo"                  # in r8-scorer-rust
+FETCH_NETWORK = "bridge"                         # Docker's default: a route out, to Nexus
+# A fetch that failed for these reasons says nothing about the port.
+_FETCH_INFRA_RE = re.compile(
+    r"resolve host|Connection refused|Failed to connect|Couldn't connect|timed out|SSL|"
+    r"certificate|failed to download from|got 5\d\d|got 40[137]|status 5\d\d", re.I)
 START_TIMEOUT_S = 60
 REQUIRED = ["build", "rust_only", "own_tests", "starts",
             "auth", "crud", "permissions", "queries", "database"]
@@ -126,9 +141,26 @@ def _tail(text: str, n: int = 40) -> str:
     return "\n".join(text.strip().splitlines()[-n:])
 
 
+def mirror_index_url(value: str) -> str:
+    """R8_CARGO_MIRROR as the sandbox entrypoint reads it: no `sparse+`, a final /."""
+    url = value.strip()
+    if url.startswith("sparse+"):
+        url = url[len("sparse+"):]
+    return url if url.endswith("/") else url + "/"
+
+
+def mirror_cargo_config(url: str, offline: bool) -> str:
+    """crates-io replaced by the Nexus sparse registry (as in r8-sandbox)."""
+    return ('[source.crates-io]\nreplace-with = "r8-nexus"\n'
+            f'[source.r8-nexus]\nregistry = "sparse+{url}"\n'
+            f'[net]\noffline = {"true" if offline else "false"}\n')
+
+
 def score(output_text: str, *, model_slug: str = "", workdir: Path | None = None,
-          project: Path | None = None, **_: object) -> ScoreResult:
+          project: Path | None = None, cargo_mirror: str | None = None,
+          **_: object) -> ScoreResult:
     res = ScoreResult(case_id=CASE_ID, model_slug=model_slug)
+    mirror = cargo_mirror or os.environ.get("R8_CARGO_MIRROR") or None
     for k in REQUIRED:
         res.checks[k] = False
     tmp = Path(workdir) if workdir else Path(tempfile.mkdtemp(prefix="r8_"))
@@ -158,6 +190,7 @@ def score(output_text: str, *, model_slug: str = "", workdir: Path | None = None
     pg, app = f"{net}-pg", f"{net}-app"
     out_dir = tmp / "out"
     out_dir.mkdir(exist_ok=True)
+    registry = tmp / "cargo-registry"                # the mirror's crates, this score only
     try:
         _docker("network", "create", "--internal", net)      # no route out: cargo is offline
         _docker("run", "-d", "--name", pg, "--network", net, "-e", "POSTGRES_USER=ai",
@@ -171,7 +204,26 @@ def score(output_text: str, *, model_slug: str = "", workdir: Path | None = None
             if rc:
                 res.reason = f"could not load the schema (infra): {_tail(out, 5)}"
                 return res
-        cargo = ["run", "--rm", "--network", net, "-v", f"{rust}:/src", "-w", "/src",
+        offline: list[str] = []                      # no mirror: the image's own config
+        if mirror:
+            res.details["cargo_mirror"] = True
+            url = mirror_index_url(mirror)
+            registry.mkdir(exist_ok=True)
+            fetch_cfg, offline_cfg = tmp / "cargo-fetch.toml", tmp / "cargo-offline.toml"
+            fetch_cfg.write_text(mirror_cargo_config(url, offline=False), encoding="utf-8")
+            offline_cfg.write_text(mirror_cargo_config(url, offline=True), encoding="utf-8")
+            cache = ["-v", f"{registry}:{CARGO_HOME}/registry"]
+            rc, out = _docker("run", "--rm", "--network", FETCH_NETWORK,
+                              "-v", f"{rust}:/src:ro", "-w", "/src", *cache,
+                              "-v", f"{fetch_cfg}:{CARGO_HOME}/config.toml:ro",
+                              RUST_IMAGE, "cargo", "fetch", "--locked", timeout=FETCH_TIMEOUT_S)
+            if rc and _FETCH_INFRA_RE.search(out):
+                res.reason = f"cargo fetch from the mirror failed (infra): {_tail(out, 5)}"
+                return res
+            if rc:                                   # the port's own lockfile: the build says
+                res.details["fetch_errors"] = _tail(out, 40)
+            offline = [*cache, "-v", f"{offline_cfg}:{CARGO_HOME}/config.toml:ro"]
+        cargo = ["run", "--rm", "--network", net, "-v", f"{rust}:/src", "-w", "/src", *offline,
                  "-e", f"DATABASE_URL=postgres://ai:ai@{pg}:5432/unit", RUST_IMAGE]
 
         # 1. build
@@ -256,6 +308,11 @@ def score(output_text: str, *, model_slug: str = "", workdir: Path | None = None
     finally:
         _docker("rm", "-f", app, pg)
         _docker("network", "rm", net)
+        if registry.exists():
+            # filled by cargo as root in Docker: cleared from inside it
+            _docker("run", "--rm", "--network", "none", "-v", f"{tmp}:/t", "--entrypoint", "rm",
+                    RUST_IMAGE, "-rf", "/t/cargo-registry")
+            shutil.rmtree(registry, ignore_errors=True)
         if not workdir:
             # the build ran as root in Docker: clear target/ from inside it
             _docker("run", "--rm", "-v", f"{tmp}:/t", "--entrypoint", "rm", RUST_IMAGE, "-rf", "/t/rust/target")
