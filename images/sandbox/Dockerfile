@@ -4,7 +4,8 @@
 #   Java 8 (/opt/java8)   the reference server only; no java on PATH, no other JDK
 #   Maven 3.8.8           offline, with the reference app's local repository (m2-v1)
 #   PostgreSQL 17         started by the entrypoint when GATE1_POSTGRES=1
-#   opencode 2.2.5        its OpenAI-compatible provider (LiteLLM) is built in
+#   opencode 2.2.5        its OpenAI-compatible provider (LiteLLM) is built in;
+#                         ripgrep 15.1.0 on PATH for its grep/glob/list tools
 # /opt/r8/seed is copied into an empty /work by the entrypoint.
 # Build from the repo root (linux/amd64):
 #   docker build --platform linux/amd64 -f images/sandbox/Dockerfile \
@@ -65,6 +66,16 @@ RUN mkdir /tmp/oc-dl && cd /tmp/oc-dl \
     && rm -rf /tmp/opencode /root/.local/share/opencode /root/.cache/opencode \
               /root/.config/opencode /root/.local/state/opencode
 
+# ripgrep: opencode's grep/glob/list tools run rg; without one on PATH, 2.2.5
+# downloads this exact release from GitHub at run time (impossible offline).
+ARG RIPGREP_VERSION=15.1.0
+ARG RIPGREP_SHA256=1c9297be4a084eea7ecaedf93eb03d058d6faae29bbc57ecdaf5063921491599
+RUN f="ripgrep-${RIPGREP_VERSION}-x86_64-unknown-linux-musl" \
+    && curl -fsSL -o /tmp/rg.tar.gz "https://github.com/BurntSushi/ripgrep/releases/download/${RIPGREP_VERSION}/$f.tar.gz" \
+    && echo "${RIPGREP_SHA256}  /tmp/rg.tar.gz" | sha256sum -c - \
+    && tar xzf /tmp/rg.tar.gz -C /tmp && install -m 755 "/tmp/$f/rg" /usr/local/bin/rg \
+    && rm -rf /tmp/rg.tar.gz "/tmp/$f" && rg --version | grep -q "^ripgrep ${RIPGREP_VERSION}"
+
 # Rust: the toolchain is read-only; the agent's cargo home holds the registry config.
 COPY --from=rust /usr/local/rustup /usr/local/rustup
 COPY --from=rust /usr/local/cargo /usr/local/cargo
@@ -73,13 +84,17 @@ COPY --from=crates /cargo-config.toml /opt/r8/cargo-config.toml
 
 RUN useradd -m -s /bin/bash agent && install -d -o agent -g agent /work /home/agent/.cargo /home/agent/.m2
 
-# The reference app's Maven repository (GitHub release m2-v1).
+# The reference app's Maven repository (GitHub release m2-v1). Its
+# _remote.repositories files tie each artifact to the repository id it came
+# from (central, nexus.terrestris.de...); without them every artifact counts as
+# locally installed, so it stays usable when R8_MAVEN_MIRROR mirrors * to Nexus.
 ARG M2_URL=https://github.com/abralock/r8-shogun-rust-airgap/releases/download/m2-v1/r8-m2-v1.tar.zst
 ARG M2_SHA256=8e5ad5d9e4f3517b7a6455e617ab831d8ba9303d24e9ac080844096606f57916
 RUN curl -fsSL -o /tmp/m2.tar.zst "$M2_URL" \
     && echo "${M2_SHA256}  /tmp/m2.tar.zst" | sha256sum -c - \
     && zstd -dc /tmp/m2.tar.zst | tar -xf - -C /home/agent/.m2 --no-same-owner \
     && mv /home/agent/.m2/m2 /home/agent/.m2/repository && rm /tmp/m2.tar.zst \
+    && find /home/agent/.m2/repository -name _remote.repositories -delete \
     && chown -R agent:agent /home/agent/.m2
 
 COPY images/sandbox/maven-settings.xml /opt/r8/maven-settings.xml
