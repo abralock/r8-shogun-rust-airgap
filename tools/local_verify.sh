@@ -27,6 +27,9 @@
 #                        "mock": LiteLLM answers by itself (no upstream, no token, no spend)
 #   R8_SMOKE_COST        opencode cost entry for it (USD per 1M tokens), JSON
 #   R8_SMOKE_TIME_LIMIT  seconds, default 1200
+#   R8_SMOKE_BUDGET      USD cap on upstream spend, default 5 (at most 5)
+#   R8_SMOKE_DRY=1       smoke: print the generated LiteLLM config and stop
+#                        (no Docker, no key file, no upstream call)
 #   R8_RELEASE           image tag for smoke, default v1.0.0
 #   R8_LITELLM_IMAGE     default ghcr.io/berriai/litellm:v1.110.3
 #   R8_LITELLM_PORT      host port for LiteLLM (127.0.0.1 only), default 4000
@@ -41,6 +44,18 @@
 #   - The sk-smoke-... master key lives in this process's environment and in
 #     R8_HOME/opencode.json (mode 600), which is deleted on exit.
 #   - The port file used by rescore is deleted on exit.
+#
+# Spend cap (smoke): smoke-model's LiteLLM deployment carries
+# `max_budget: $R8_SMOKE_BUDGET` with `budget_duration: 1d`. LiteLLM's router
+# (RouterBudgetLimiting) checks it before every call from an in-memory
+# counter, so it needs no database or Redis. Once the deployment's spend reaches the
+# budget, LiteLLM refuses further calls (at most the one call in flight can
+# overshoot). The counter starts at 0 with each fresh LiteLLM container, so the
+# cap is per smoke run. The spend is LiteLLM's response_cost, which is computed
+# from the per-token prices set explicitly on the deployment (from R8_SMOKE_COST),
+# because LiteLLM's own price map has no entry for the OpenRouter model, and an
+# unpriced model would count as $0. The proxy-wide `max_budget` is NOT used:
+# LiteLLM does not enforce it without a database.
 set -euo pipefail
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -53,6 +68,7 @@ R8_SMOKE_UPSTREAM=${R8_SMOKE_UPSTREAM:-openrouter/qwen/qwen3.8-flash}
 # OpenRouter's list price for qwen/qwen3.8-flash (USD per 1M tokens).
 R8_SMOKE_COST=${R8_SMOKE_COST:-'{"input": 0.15, "output": 0.47, "cache": {"read": 0.016, "write": 0.15}}'}
 R8_SMOKE_TIME_LIMIT=${R8_SMOKE_TIME_LIMIT:-1200}
+R8_SMOKE_BUDGET=${R8_SMOKE_BUDGET:-5}
 R8_RELEASE=${R8_RELEASE:-v1.0.0}
 R8_LITELLM_IMAGE=${R8_LITELLM_IMAGE:-ghcr.io/berriai/litellm:v1.110.3}
 PYTHON=${PYTHON:-python3}
@@ -149,7 +165,8 @@ runner() {   # the runner exactly as the README runs it, with the key passed by 
 smoke() {
   [ "$R8_SMOKE_UPSTREAM" = mock ] || [ -r "$R8_OPENROUTER_ENV" ] \
     || die "no env file with OPENROUTER_TOKEN at $R8_OPENROUTER_ENV (set R8_OPENROUTER_ENV)"
-  load_tests_key
+  "$PYTHON" -I -c 'import sys; b = float(sys.argv[1]); sys.exit(0 if 0 < b <= 5 else 1)' \
+    "$R8_SMOKE_BUDGET" || die "R8_SMOKE_BUDGET must be > 0 and at most 5 (got $R8_SMOKE_BUDGET)"
   mkdir -p "$R8_HOME"
   [ ! -e "$R8_HOME/.r8.lock" ] || say "note: $R8_HOME/.r8.lock exists (a stale lock does not block)"
   trap smoke_cleanup EXIT
@@ -157,27 +174,31 @@ smoke() {
   chmod 700 "$SMOKE_TMP"
 
   local i
-  say "pulling the published $R8_RELEASE images (linux/amd64)"
-  for i in r8-runner:$R8_RELEASE r8-sandbox:$R8_RELEASE r8-egress:$R8_RELEASE \
-           r8-scorer-rust:$R8_RELEASE r8-tests:$R8_RELEASE r8-postgres:17-alpine; do
-    docker pull -q --platform linux/amd64 "$REG/$i"
-  done
-  docker pull -q "$R8_LITELLM_IMAGE"
-
   SMOKE_KEY="sk-smoke-$(openssl rand -hex 16)"
   export SMOKE_KEY
   # LiteLLM's env file (the OpenRouter token and the master key) and its
-  # config, both mode 600. R8_SMOKE_UPSTREAM=mock: LiteLLM answers itself
-  # (mock_response), so the whole path runs without an upstream or any spend.
+  # config, both mode 600. The config holds no secret, only os.environ/ refs.
+  # R8_SMOKE_UPSTREAM=mock: LiteLLM answers itself (mock_response), so the
+  # whole path runs without an upstream or any spend; the budget and prices
+  # are written the same way.
   (umask 077 && "$PYTHON" -I -c '
 import os, re, sys
-env_file, upstream, out_dir, model = sys.argv[1:5]
+import json
+env_file, upstream, out_dir, model, cost, budget = sys.argv[1:7]
+cost = json.loads(cost)
 lines = ["LITELLM_MASTER_KEY=" + os.environ["SMOKE_KEY"]]
 params = [f"model: {upstream}", "api_key: os.environ/OPENROUTER_API_KEY"]
 if upstream == "mock":
     params = ["model: openai/mock", "api_key: none",
               "mock_response: Nothing to do here. I am stopping now."]
-else:
+# The spend cap (see the header): explicit USD-per-token prices, so that
+# response_cost is never 0, and a per-deployment budget the router enforces.
+cache = cost.get("cache") or {}
+prices = {"input_cost_per_token": cost["input"], "output_cost_per_token": cost["output"],
+          "cache_read_input_token_cost": cache.get("read", cost["input"])}
+params += ["%s: %r" % (k, float(v) / 1e6) for k, v in prices.items()]
+params += ["max_budget: %r" % float(budget), "budget_duration: 1d"]
+if upstream != "mock":
     tok = None
     for line in open(env_file, encoding="utf-8"):
         m = re.match(r"\s*(?:export\s+)?OPENROUTER_TOKEN\s*=\s*(.*?)\s*$", line)
@@ -192,9 +213,22 @@ cfg += [f"      {p}" for p in params]
 cfg += ["litellm_settings:", "  drop_params: true",
         "general_settings:", "  master_key: os.environ/LITELLM_MASTER_KEY"]
 open(f"{out_dir}/config.yaml", "w", encoding="utf-8").write("\n".join(cfg) + "\n")
-' "$R8_OPENROUTER_ENV" "$R8_SMOKE_UPSTREAM" "$SMOKE_TMP" "$SMOKE_MODEL")
+' "$R8_OPENROUTER_ENV" "$R8_SMOKE_UPSTREAM" "$SMOKE_TMP" "$SMOKE_MODEL" "$R8_SMOKE_COST" "$R8_SMOKE_BUDGET")
+  if [ "${R8_SMOKE_DRY:-}" = 1 ]; then
+    say "dry run: LiteLLM config (spend cap \$$R8_SMOKE_BUDGET)"
+    cat "$SMOKE_TMP/config.yaml"
+    return 0
+  fi
+  load_tests_key
 
-  say "starting LiteLLM ($R8_LITELLM_IMAGE) on port $LITELLM_PORT: $SMOKE_MODEL -> $R8_SMOKE_UPSTREAM"
+  say "pulling the published $R8_RELEASE images (linux/amd64)"
+  for i in r8-runner:$R8_RELEASE r8-sandbox:$R8_RELEASE r8-egress:$R8_RELEASE \
+           r8-scorer-rust:$R8_RELEASE r8-tests:$R8_RELEASE r8-postgres:17-alpine; do
+    docker pull -q --platform linux/amd64 "$REG/$i"
+  done
+  docker pull -q "$R8_LITELLM_IMAGE"
+
+  say "starting LiteLLM ($R8_LITELLM_IMAGE) on port $LITELLM_PORT: $SMOKE_MODEL -> $R8_SMOKE_UPSTREAM, budget \$$R8_SMOKE_BUDGET"
   docker rm -f "$LITELLM_NAME" >/dev/null 2>&1 || true
   docker run -d --name "$LITELLM_NAME" -p "127.0.0.1:$LITELLM_PORT:4000" \
     --env-file "$SMOKE_TMP/litellm.env" -v "$SMOKE_TMP/config.yaml:/app/config.yaml:ro" \
