@@ -36,7 +36,8 @@ rc=0; "$here/layer_scan.sh" "$IMG" "R8_TESTS_KEY missing" || rc=$?
 if [ "$rc" = 0 ]; then ok "layer scan: no plaintext, positive control found"; else bad "layer scan (rc=$rc)"; fi
 
 if [ -n "${KEY_FILE:-}" ]; then
-  out=$(docker run --rm --platform linux/amd64 -e R8_TESTS_KEY="$(cat "$KEY_FILE")" "$IMG" --list 2>/dev/null || true)
+  # the key by name (from this command's environment), never on a command line
+  out=$(R8_TESTS_KEY="$(cat "$KEY_FILE")" docker run --rm --platform linux/amd64 -e R8_TESTS_KEY "$IMG" --list 2>/dev/null || true)
   if [ "$out" = 490 ]; then ok "--list prints 490"; else bad "--list printed '$out'"; fi
 fi
 exit $fail

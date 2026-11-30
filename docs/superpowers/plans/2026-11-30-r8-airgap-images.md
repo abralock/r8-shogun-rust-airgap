@@ -183,7 +183,7 @@ Expected: `gh repo view abralock/r8-shogun-rust-airgap --json visibility` → `P
   - `docker run --rm IMG --help` with no key → exit 64, stderr contains `R8_TESTS_KEY missing`
   - with a freshly generated wrong key → exit 65
   - `docker save IMG | tar -xO | grep -a -c 'def scenario'` → `0`, and `grep -a -c '"category"'` → `0` (no plaintext in any layer)
-  - only when `KEY_FILE` is set: `-e R8_TESTS_KEY="$(cat $KEY_FILE)" IMG --list` prints `490`
+  - only when `KEY_FILE` is set: `R8_TESTS_KEY="$(cat $KEY_FILE)" docker run -e R8_TESTS_KEY IMG --list` prints `490` (the key by name, never on a command line)
 - [ ] **Step 2: Run it against a placeholder image** (`busybox`). Expected: FAIL.
 - [ ] **Step 3: Write `tools/encrypt_tests.sh`.**
   - If `~/.config/r8-airgap/tests.key` is absent, create it with `age-keygen -o` (mode 600) and print its public key.
@@ -483,7 +483,7 @@ def test_lock_refuses_second_run(tmp_path): # existing .r8.lock held -> exit 2 w
   - On the VM:
     - `mkdir -p /srv/r8`, copy `opencode.json` there and set `baseURL` + `sk-…` key + model ids
     - put the age key in a file
-    - `docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v /srv/r8:/srv/r8 -e R8_HOME=/srv/r8 -e R8_TESTS_KEY="$(cat /srv/r8/tests.key)" ghcr.io/abralock/r8-runner:v1.0.0 doctor`
+    - `docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v /srv/r8:/srv/r8 -e R8_HOME=/srv/r8 -e R8_TESTS_KEY ghcr.io/abralock/r8-runner:v1.0.0 doctor`, after `export R8_TESTS_KEY="$(cat /srv/r8/tests.key)"` (by name: the key never shows in `ps`; changed in v1.0.1)
     - then `… run --model litellm/claude-opus-5-5 --variant high`
   - Reading `LEADERBOARD.md` (column meanings copied from the spec's "Leaderboard semantics").
   - The Nexus switches.

@@ -110,11 +110,16 @@ chmod 600 /srv/r8/tests.key
 **5. Check everything with `doctor`.**
 
 ```sh
+export R8_TESTS_KEY="$(cat /srv/r8/tests.key)"
 docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
   -v /srv/r8:/srv/r8 -e R8_HOME=/srv/r8 \
-  -e R8_TESTS_KEY="$(cat /srv/r8/tests.key)" \
+  -e R8_TESTS_KEY \
   ghcr.io/abralock/r8-runner:v1.0.0 doctor
 ```
+
+`-e R8_TESTS_KEY` with no `=` passes the variable by name from your shell, so
+the key never appears on a command line (where `ps` would show it to every
+user of the VM). Every command below assumes this `export` in the same shell.
 
 It should end with `doctor: ok`. Every line it can print is explained under
 [Troubleshooting](#troubleshooting).
@@ -127,10 +132,11 @@ not `-v /srv/r8:/data`). doctor checks this.
 **6. Run a model.**
 
 ```sh
+export R8_TESTS_KEY="$(cat /srv/r8/tests.key)"     # if this is a new shell
 docker run -d --name r8-opus-high \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v /srv/r8:/srv/r8 -e R8_HOME=/srv/r8 \
-  -e R8_TESTS_KEY="$(cat /srv/r8/tests.key)" \
+  -e R8_TESTS_KEY \
   ghcr.io/abralock/r8-runner:v1.0.0 run --model litellm/claude-opus-5-5 --variant high
 docker logs -f r8-opus-high          # Ctrl-C stops following, not the run
 ```
@@ -145,12 +151,31 @@ one fails. Other options:
 
 - `--attempts N`: N attempts in a row. They share one leaderboard row.
 - `--time-limit SECONDS`: the cap, 28800 (8 h) by default. Keep the default
-  for results comparable with slide 65.
+  for results comparable with slide 65. Any other cap is a test run: it is
+  never ranked, and `LEADERBOARD.md` lists it in a separate table,
+  *Non-standard runs*, below the ranked one (see
+  [Reading LEADERBOARD.md](#reading-leaderboardmd)).
+
+**Do test runs in their own `R8_HOME`.** A quick check of the setup (for
+example `--time-limit 1200`, 20 minutes) belongs in a separate directory, such
+as `/srv/r8-smoke`, so the real leaderboard stays clean:
+
+```sh
+sudo mkdir -p /srv/r8-smoke && sudo chown "$USER" /srv/r8-smoke
+cp /srv/r8/opencode.json /srv/r8-smoke/ && chmod 600 /srv/r8-smoke/opencode.json
+docker run --rm --name r8-smoke \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /srv/r8-smoke:/srv/r8-smoke -e R8_HOME=/srv/r8-smoke \
+  -e R8_TESTS_KEY \
+  ghcr.io/abralock/r8-runner:v1.0.0 run --model litellm/claude-opus-5-5 --variant high --time-limit 1200
+```
 
 Only one run at a time can use a given `R8_HOME`. A second one stops with
 `another r8 run holds R8_HOME/.r8.lock`. To run two models side by side, give
 each its own directory (for example `/srv/r8-a` and `/srv/r8-b`, each mounted
-at its own path, each with its own `opencode.json`).
+at its own path, each with its own `opencode.json`). Their containers and
+networks never share a name, even when both start in the same second, and
+each run removes only what it created itself.
 
 **What you get in `/srv/r8`:**
 
@@ -161,9 +186,12 @@ at its own path, each with its own `opencode.json`).
   - the harvested Rust port, `port.txt`
 - `work/`: per-attempt scratch space, cleaned up after each attempt
 
-Your `sk-…` key is removed from every record, stream and leaderboard r8
-writes there. The per-attempt config that holds it (under `work/`) is
-deleted when the attempt ends.
+Your `sk-…` key is removed from every record, stream, leaderboard and
+console line r8 writes. The per-attempt config that holds it (under `work/`)
+is readable only by the sandbox's `agent` user (mode 0400 in a 0700
+directory), and it is deleted when the attempt ends. The runner runs as root,
+but what it writes in `/srv/r8` is given the owner of `/srv/r8`, so you can
+read, move and delete it without `sudo`.
 
 ## Choosing a thinking level (variants)
 
@@ -290,11 +318,19 @@ These are the rules from slide 65's speaker notes:
 - **Cost:** computed from the `cost` prices in `opencode.json`. It is `n/a`
   for a model without prices. The example has prices only for Opus 5.5 and
   Sonnet 5.5. Add your corporate prices to get a Cost for the others.
-- **Footer:** `one attempt per row · hidden tests v2 (490) · via LiteLLM`,
-  plus `Nexus mirror on` when a mirror switch was used. When a row has
-  several attempts (from `--attempts N`, or from running the same model and
-  variant again), it shows the first attempt, and Pass@ and TTFS cover all of
-  them. The footer then says so.
+- **Footer:** `one attempt per row · hidden tests v2 (490) · via LiteLLM`.
+  When a row has several attempts (from `--attempts N`, or from running the
+  same model and variant again), it shows the first attempt, and Pass@ and
+  TTFS cover all of them. The footer then says so.
+
+**Non-standard runs.** Only attempts run by slide 65's rules (the 8-hour cap
+and no Nexus mirror) are ranked. Every other scored attempt, a test run with a
+short `--time-limit` or a run with `R8_CARGO_MIRROR` / `R8_MAVEN_MIRROR`, is
+listed below the ranked table under *Non-standard runs (time limit or mirror
+differs from the slide-65 rules)*. That table has no Rank column. Instead each
+row shows its **Cap (min)** and **Mirror** (`yes` / `no`), and the other
+columns mean the same as above. Its rows are grouped by model, thinking level,
+cap and mirror, so a test run never becomes, or changes, a ranked row.
 
 Attempts that never really ran (LiteLLM unreachable, a wrong key, quota, a
 stopped run, a scoring failure) are recorded as `infra: …` and are **not**
@@ -317,13 +353,21 @@ runner:
 
 When a switch is set:
 
-- cargo or Maven is pointed at that URL instead of the offline copy;
-- its host is added to the proxy's allowlist;
-- the leaderboard footer says `Nexus mirror on`.
+- in the sandbox, cargo or Maven is pointed at that URL instead of the
+  offline copy, and its host is added to the proxy's allowlist;
+- with `R8_CARGO_MIRROR`, the scorer uses the mirror **only to fetch**: it
+  first runs `cargo fetch --locked` against it, on a network with a route
+  out (no build script and no test runs there), then builds and tests the
+  port offline on its internal network from exactly those crates, as it does
+  without a mirror. The record keeps the mirror URL, so `r8 score` rescores
+  it the same way. (Maven is only used by the reference app in the sandbox,
+  so `R8_MAVEN_MIRROR` does not change scoring.);
+- the run is listed under **Non-standard runs** in `LEADERBOARD.md`, with
+  `Mirror: yes`, and is never ranked.
 
-The agent's choice of crates is then no longer limited to the baked set. So
-these runs are not strictly comparable with slide 65. Leave the switches off
-for comparable results.
+The agent's choice of crates is then no longer limited to the baked set, so
+these runs are not comparable with slide 65. Leave the switches off for
+ranked results.
 
 ## Rescoring a run
 
@@ -331,9 +375,10 @@ for comparable results.
 scorer, and rewrites `LEADERBOARD.md`:
 
 ```sh
+export R8_TESTS_KEY="$(cat /srv/r8/tests.key)"
 docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
   -v /srv/r8:/srv/r8 -e R8_HOME=/srv/r8 \
-  -e R8_TESTS_KEY="$(cat /srv/r8/tests.key)" \
+  -e R8_TESTS_KEY \
   ghcr.io/abralock/r8-runner:v1.0.0 \
   score /srv/r8/runs/claude-opus-5-5/<run_id>/claude-opus-5-5.r8_shogun_rust.<run_id>.json
 ```
@@ -365,10 +410,14 @@ killed, the sandbox keeps going until the proxy's own cap (the time limit
 plus 10 minutes) cuts it off from LiteLLM. To clean up after a kill:
 
 ```sh
-docker ps -a --filter name=r8-                 # find r8-sandbox-<run_id> and r8-egress-<run_id>
-docker rm -f r8-sandbox-<run_id> r8-egress-<run_id>
-docker network rm r8-net-<run_id>
+docker ps -a --filter name=r8-                 # find r8-sandbox-<run_id>-<suffix> and r8-egress-<run_id>-<suffix>
+docker rm -f r8-sandbox-<run_id>-<suffix> r8-egress-<run_id>-<suffix>
+docker network rm r8-net-<run_id>-<suffix>
 ```
+
+`<suffix>` is six random characters per attempt (the record's
+`docker_suffix`). Check the run id and suffix before you remove anything:
+another `R8_HOME`'s run may be using its own `r8-…` containers right now.
 
 The next `r8 run` deletes any key file a killed run left behind.
 
@@ -384,7 +433,9 @@ The next `r8 run` deletes any key file a killed run left behind.
 - opencode 2.2.5 and its LiteLLM provider, plus ripgrep for its search tools
 
 There is no fetch of models.dev, npm, crates.io, Maven Central or updates.
-The scorer builds the port on an internal Docker network with no route out.
+The scorer builds the port on an internal Docker network with no route out
+(with `R8_CARGO_MIRROR` set, a `cargo fetch` from Nexus comes first; see
+[the mirror](#using-the-nexus-mirror-optional)).
 
 **Not offline:**
 
@@ -392,7 +443,8 @@ The scorer builds the port on an internal Docker network with no route out.
   through the egress proxy, and nothing else. Before each attempt, the
   runner checks that LiteLLM answers through the proxy and that another
   host does not.
-- **Nexus**, only if you set `R8_CARGO_MIRROR` / `R8_MAVEN_MIRROR`.
+- **Nexus**, only if you set `R8_CARGO_MIRROR` / `R8_MAVEN_MIRROR`: the
+  sandbox through the proxy, and the scorer's `cargo fetch`.
 - **Pulling the images** from `ghcr.io`, once. doctor pulls any that are
   missing. If your network mirrors ghcr.io under another name, point the
   runner at it with `-e R8_SANDBOX_IMAGE=… -e R8_EGRESS_IMAGE=…
@@ -410,7 +462,8 @@ repo or in any image. They ship as one age-encrypted file inside `r8-tests`.
 The decryption key is held by the owner. It is not in the repo, any image or
 GitHub Actions. You carry the key file into the network yourself, keep it at
 `/srv/r8/tests.key` with `chmod 600`, and pass its contents as
-`R8_TESTS_KEY`.
+`R8_TESTS_KEY`: `export R8_TESTS_KEY="$(cat /srv/r8/tests.key)"`, then
+`-e R8_TESTS_KEY` (by name, never `-e R8_TESTS_KEY=…` on the command line).
 
 The key goes only to the short-lived `r8-tests` containers. They decrypt the
 tests into memory, run them against the port and exit. The sandbox, where
@@ -434,7 +487,7 @@ to do. `/srv/r8` stands for your `R8_HOME`, `<…>` for details that vary.
 | `error: --model must be litellm/<model-id> (got '<value>')` | Write the model as `litellm/<id>`, for example `litellm/claude-opus-5-5`. |
 | `error: --attempts and --time-limit must be at least 1` | Fix the number. |
 | `error: another r8 run holds R8_HOME/.r8.lock` | Another run is using this `R8_HOME`. Wait for it, stop it, or use another directory. A lock left by a crash does not block. |
-| `error: R8_TESTS_KEY missing (pass -e R8_TESTS_KEY with the hidden-test key)` | From `r8 score`: add `-e R8_TESTS_KEY="$(cat /srv/r8/tests.key)"`. |
+| `error: R8_TESTS_KEY missing (pass -e R8_TESTS_KEY with the hidden-test key)` | From `r8 score`: run `export R8_TESTS_KEY="$(cat /srv/r8/tests.key)"`, then add `-e R8_TESTS_KEY`. |
 
 **Docker socket**
 
@@ -457,6 +510,7 @@ or the baked `/opt/r8/opencode.json` when yours is missing)
 | `FAIL opencode.json template: <path>: no provider 'litellm' (expected providers.litellm)` | The provider must be named `litellm`, under `providers`. |
 | `FAIL opencode.json template: <path>: providers.litellm.settings.baseURL is not set` | Add `settings.baseURL`. |
 | `FAIL opencode.json template: <path>: baseURL '<url>' has no host` | Use a full URL, such as `https://litellm.corp.example/v1`. |
+| `FAIL opencode.json template: {env:NAME} in <path> but NAME is not set (pass -e NAME)` | The file names an environment variable, for example `"apiKey": "{env:LITELLM_API_KEY}"`, that the runner did not get. Set it in your shell and add `-e NAME` (for example `export LITELLM_API_KEY=sk-…` and `-e LITELLM_API_KEY`). |
 | `FAIL opencode.json template: model '<id>' is not in <path> (have: <ids>)` | From `run`: the `--model` id is not in the file. Add it, or fix the spelling. |
 | `FAIL opencode.json template: variant '<v>' is not defined for model '<id>' (have: high, medium, low)` | From `run`: use one of the listed variants. `(have: none)` means the model has no variants, so leave out `--variant`. |
 | `FAIL opencode.json template: /srv/r8/opencode.json: not found, and there is no baked template at /opt/r8/opencode.json` | Only outside the runner image. Create `/srv/r8/opencode.json`. |
@@ -482,7 +536,7 @@ or the baked `/opt/r8/opencode.json` when yours is missing)
 | Message | What to do |
 |---|---|
 | `ok   R8_TESTS_KEY decrypts the hidden tests: 490 scenarios` | Fine. |
-| `FAIL R8_TESTS_KEY decrypts the hidden tests: R8_TESTS_KEY missing (pass -e R8_TESTS_KEY with the hidden-test key)` | Add `-e R8_TESTS_KEY="$(cat /srv/r8/tests.key)"`. |
+| `FAIL R8_TESTS_KEY decrypts the hidden tests: R8_TESTS_KEY missing (pass -e R8_TESTS_KEY with the hidden-test key)` | Run `export R8_TESTS_KEY="$(cat /srv/r8/tests.key)"`, then add `-e R8_TESTS_KEY`. If you did, the variable is empty in this shell (a new terminal, or `sudo` dropped it). |
 | `FAIL R8_TESTS_KEY decrypts the hidden tests: R8_TESTS_KEY does not decrypt the hidden tests (wrong key)` | The file holds a different key. Bring the right key file. |
 | `FAIL R8_TESTS_KEY decrypts the hidden tests: R8_TESTS_KEY did not reach the r8-tests container` | Rare. Check that the value is not empty and has no stray quoting. |
 | `FAIL R8_TESTS_KEY decrypts the hidden tests: r8-tests --list exited <code> and printed '<text>', expected 490` | The `r8-tests` image did not run properly. Re-pull it and read the printed text. |

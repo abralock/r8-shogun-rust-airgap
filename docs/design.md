@@ -142,8 +142,12 @@ The images are kept separate so that a scanner block on one (most likely
 - **Optional Nexus switch:** `R8_CARGO_MIRROR=<nexus crates URL>` and
   `R8_MAVEN_MIRROR=<nexus maven URL>`. When set, they replace the offline
   sources and are added to the egress allowlist. Off by default. A run made
-  with the switch on is labelled in the leaderboard footer, because the
-  agent's crate choice was no longer bounded.
+  with the switch on is never ranked: it is listed in the leaderboard's
+  separate "Non-standard runs" table, because the agent's crate choice was no
+  longer bounded. With `R8_CARGO_MIRROR` the scorer first runs
+  `cargo fetch --locked` against the mirror (fetch only, on a network with a
+  route out), then builds and tests offline on its internal network from that
+  registry cache (v1.0.1).
 
 ### LiteLLM / opencode
 
@@ -236,7 +240,12 @@ The images are kept separate so that a scanner block on one (most likely
 - **Input:** fresh input + cache reads + cache writes. **Output**, **Turns**
   and **Cost** come from opencode's stream, as `summarize_opencode` does today.
 - The footer reads: "one attempt per row · hidden tests v2 (490) · via LiteLLM
-  → Bedrock", plus "Nexus mirror on" when that switch was used.
+  → Bedrock".
+- **Only slide-65 rules are ranked** (v1.0.1): rows group by (model, thinking,
+  time limit, mirror). Attempts with a cap other than 28800 s (test runs) or
+  with a mirror switch go in a second, unranked table, "Non-standard runs
+  (time limit or mirror differs from the slide-65 rules)", whose rows show
+  the cap in minutes and the mirror flag.
 - **Corporate rows only.** The slide-65 run records are not shipped (they
   contain Opus's full port). The owner puts the two tables side by side.
 
