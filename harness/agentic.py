@@ -56,6 +56,12 @@ SNAPSHOTS_S = [3600, 7200, 14400]        # progress scored at 1, 2 and 4 h
 CHECKS = ["build", "rust_only", "own_tests", "starts",
           "auth", "crud", "permissions", "queries", "database"]
 EGRESS_PORT = 8888
+EGRESS_ENTRYPOINT = "/usr/local/bin/entrypoint.sh"
+# The egress proxy stops itself this long after the time limit, even if the
+# runner is gone (SIGKILL, host trouble): the sandbox then has no route to
+# LiteLLM and stops spending. The cap lives outside the sandbox, so the agent
+# cannot see it (a `timeout` in the sandbox would show in `ps`).
+EGRESS_GRACE_S = 600
 NO_PROXY = "localhost,127.0.0.1,::1"
 EGRESS_PROBE_BLOCKED = "https://example.com/"
 OPENCODE_VERSION_LABEL = "r8.opencode.version"
@@ -218,7 +224,7 @@ class AgenticResult:
     agent: str = "opencode"
     agent_version: str | None = None
     goal_mode: str | None = "native"
-    ok: bool = False                            # ran and finished (not an infra error)
+    ok: bool = False                            # ran, finished and was scored (ranked)
     error: str | None = None                    # always "infra: …"
     timed_out: bool = False
     latency_s: float = 0.0
@@ -388,13 +394,17 @@ class InfraError(RuntimeError):
     pass
 
 
-def start_egress(n: Names, hosts: list[str]) -> None:
+def start_egress(n: Names, hosts: list[str], cap_s: int | None = None) -> None:
+    """The internal network and the proxy on it. With `cap_s` the proxy exits
+    by itself after that many seconds (busybox timeout in r8-egress)."""
     rc, out = _docker_out("network", "create", "--internal", n.network)
     if rc:
         raise InfraError(f"could not create the sandbox network {n.network}: {out[-300:]}")
     _docker_out("rm", "-f", n.egress)
+    capped = (["--entrypoint", "timeout", image("egress"), "-s", "TERM", "-k", "30",
+               str(cap_s), EGRESS_ENTRYPOINT] if cap_s else [image("egress")])
     rc, out = _docker_out("run", "-d", "--rm", "--name", n.egress,
-                          "-e", f"R8_ALLOW_HOSTS={','.join(hosts)}", image("egress"))
+                          "-e", f"R8_ALLOW_HOSTS={','.join(hosts)}", *capped)
     if not rc:
         rc, out = _docker_out("network", "connect", n.network, n.egress)
     if rc:
@@ -583,7 +593,6 @@ def summarize_opencode(lines: list[str], res: AgenticResult,
     elif not steps and not res.timed_out:
         tail = " ".join(ln.strip() for ln in lines[-3:] if ln.strip())
         res.error = f"infra: agent did not run: opencode made no model call: {tail[-400:]}"
-    res.ok = res.error is None
 
 
 _LIMIT_RE = re.compile(
@@ -677,17 +686,19 @@ def run_attempt(r8_home: Path, model_id: str, variant: str | None,
     control.mkdir(parents=True)
     key_file = control / "opencode.json"
     snaps: list[tuple[int, str]] = []
+    stage = "setup"                                 # setup | session | scoring
     try:
         (control / "prompt.txt").write_text(f"/goal {GOAL}", encoding="utf-8")
         (control / "system.md").write_text(system_text(), encoding="utf-8")
         key_file.write_text(json.dumps(config.render_attempt_config(template, model_id, variant),
                                        indent=2), encoding="utf-8")
         res.agent_version = agent_version()
-        start_egress(n, allow_hosts(template))
+        start_egress(n, allow_hosts(template), time_limit_s + EGRESS_GRACE_S)
         check_egress(n, template)
         extra = [f"{k}={v}" for k, v in mirrors.items()] + config.env_refs(template)
         cmd = opencode_command(n, ws, control, config.model_ref(model_id, variant), extra_env=extra)
         started_at = time.time()
+        stage = "session"
         lines: list[str] = []
         t0 = time.monotonic()
         with open(out.with_suffix(".stream.jsonl"), "w", encoding="utf-8") as log:
@@ -731,12 +742,13 @@ def run_attempt(r8_home: Path, model_id: str, variant: str | None,
             res.error = res.error or f"infra: agent did not run (exit {proc.returncode}): {tail[-400:]}"
         res.output_text = answer_from(snapshot(ws))
         res.files_changed = res.output_text.count("### FILE:") + res.output_text.count("### BINARY:")
-        res.ok = res.error is None
         teardown(n)
-        if res.ok:
+        if res.error is None:
+            # ok only once scored: an interrupted scoring is never ranked
+            stage = "scoring"
             scored = score_text(res.output_text, model_id, base / "score", scorer)
             if (why := scoring_infra(scored)) is not None:
-                res.error, res.ok = f"infra: scoring: {why}", False
+                res.error = f"infra: scoring: {why}"
             else:
                 apply_score(res, scored)
                 for at_s, text in sorted(snaps):
@@ -747,12 +759,14 @@ def run_attempt(r8_home: Path, model_id: str, variant: str | None,
                     s = score_text(text, model_id, base / f"score-{at_s}", scorer)
                     res.snapshots.append({"at_s": at_s, "passed": bool(s.passed), "score": s.score,
                                           "checks": dict(s.checks), "reason": s.reason})
+                res.ok = True
     except Exception as exc:                        # noqa: BLE001 — recorded, never crashes a batch
         res.error = res.error or f"infra: {type(exc).__name__}: {exc}"
         res.ok = False
     finally:
-        if not res.ok and not res.error:            # e.g. Ctrl-C: the container is stopped below
-            res.error = "infra: interrupted before the attempt finished"
+        if not res.ok and not res.error:            # Ctrl-C / SIGTERM: stopped below
+            res.error = ("infra: scoring: interrupted before scoring finished (r8 score rescores it)"
+                         if stage == "scoring" else "infra: interrupted before the attempt finished")
         key_file.unlink(missing_ok=True)
         teardown(n)
         write_record(out, res, secrets)

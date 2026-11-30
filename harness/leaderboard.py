@@ -151,10 +151,10 @@ def _row(group: list[dict]) -> Row:
 
 
 def rows(records: list[dict]) -> list[Row]:
-    """One row per (model_name, thinking), ok records only, in rank order."""
+    """One row per (model_name, thinking), ok and scored records only, in rank order."""
     groups: dict[tuple[str, str], list[dict]] = {}
     for rec in records:
-        if not rec.get("ok"):
+        if not rec.get("ok") or rec.get("passed") is None:     # infra or never scored
             continue
         name = str(rec.get("model_name") or rec.get("model_slug") or "?")
         groups.setdefault((name, thinking(rec)), []).append(rec)

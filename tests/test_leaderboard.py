@@ -156,3 +156,9 @@ def test_no_records():
 def test_missing_hidden_counts_show_na(passed_hidden):
     rec = {**records()[0], "hidden_passed": passed_hidden}
     assert lb.rows([rec])[0].hidden == "n/a"
+
+
+def test_unscored_records_are_not_ranked():
+    rec = {**opus(), "ok": True, "passed": None, "checks": {}}
+    assert lb.rows([rec]) == []
+    assert "no scored attempts yet" in lb.render([rec])

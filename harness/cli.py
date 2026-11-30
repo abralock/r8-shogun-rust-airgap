@@ -14,18 +14,24 @@ path, next to the Docker socket:
 
 `run` = the doctor's checks, the lock (one run per R8_HOME), the attempts,
 their scores, and R8_HOME/LEADERBOARD.md rewritten.
+
+SIGTERM (`docker stop` of the runner) and SIGHUP stop a run like Ctrl-C: the
+sandbox and the proxy are removed, the key file deleted, and the attempt
+recorded as infra. Give the runner time for that (`docker stop -t 60`).
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import os
 import shutil
+import signal
 import sys
 import uuid
 from pathlib import Path
-from typing import IO
+from typing import IO, Iterator
 
 from . import agentic, config, leaderboard
 
@@ -194,6 +200,40 @@ def acquire_lock(home: Path) -> IO | None:
     return f
 
 
+def remove_stale_keys(home: Path) -> None:
+    """A run killed outright (SIGKILL) leaves its per-attempt config, with the
+    key, in work/<run_id>/control: the lock is ours, so none is in use."""
+    for f in (home / "work").glob("*/control/opencode.json"):
+        f.unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def signals_interrupt() -> Iterator[None]:
+    """SIGTERM and SIGHUP raise KeyboardInterrupt (as PID 1 in the runner
+    container Python would otherwise ignore SIGTERM until SIGKILL), so the
+    attempt's cleanup runs. A repeated signal is ignored while it does."""
+    fired = []
+
+    def handler(signum: int, frame: object) -> None:
+        if fired:
+            return
+        fired.append(signum)
+        raise KeyboardInterrupt(f"signal {signal.Signals(signum).name}")
+
+    sigs = [signal.SIGTERM, signal.SIGHUP]
+    old = {}
+    try:
+        for sig in sigs:
+            old[sig] = signal.signal(sig, handler)
+    except ValueError:                              # not the main thread: leave as is
+        pass
+    try:
+        yield
+    finally:
+        for sig, h in old.items():
+            signal.signal(sig, h)
+
+
 def _secrets(home: Path) -> list[str]:
     try:
         return config.secrets(config.load_template(home))
@@ -223,14 +263,22 @@ def cmd_run(args: argparse.Namespace) -> int:
     if lock is None:
         raise UsageError(LOCK_MSG)
     try:
+        remove_stale_keys(home)
         template = config.load_template(home)
         run_id = agentic.new_run_id()
         print(f"r8 run {run_id}: {config.model_ref(model_id, args.variant)}, "
               f"{args.attempts} attempt(s), time limit {args.time_limit / 3600:g} h", flush=True)
         infra = False
         for rep in range(args.attempts):
-            r = agentic.run_attempt(home, model_id, args.variant, time_limit_s=args.time_limit,
-                                    rep=rep, run_id=run_id, template=template)
+            try:
+                r = agentic.run_attempt(home, model_id, args.variant,
+                                        time_limit_s=args.time_limit, rep=rep, run_id=run_id,
+                                        template=template)
+            except KeyboardInterrupt as exc:
+                print(f"interrupted ({exc or 'Ctrl-C'}): attempt {rep + 1} stopped and recorded "
+                      "as infra", flush=True)
+                write_leaderboard(home)
+                return 130
             status = ((r.error or "infra")[:200] if not r.ok else
                       "PASS" if r.passed else f"FAIL ({(r.reason or '')[:120]})")
             print(f"  attempt {rep + 1}/{args.attempts}: {r.latency_s / 60:.1f} min, "
@@ -306,7 +354,11 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
-        return args.func(args)
+        with signals_interrupt():
+            return args.func(args)
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return 130
     except UsageError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

@@ -295,3 +295,76 @@ def test_mirror_recorded_and_passed_through(r8_home, monkeypatch):
     assert "R8_MAVEN_MIRROR=https://maven.corp/repository/public/" in seen["cmd"]
     run_egress = [c for c in calls if c[:2] == ("run", "-d")][0]
     assert "R8_ALLOW_HOSTS=litellm.corp,maven.corp" in run_egress
+
+
+# ------------------------------------------------- fix round 1: I1 and I2 ---
+def test_interrupted_scoring_is_not_ranked_and_can_be_rescored(r8_home, monkeypatch):
+    from harness import leaderboard
+    home, _ = r8_home
+    monkeypatch.setattr(agentic.subprocess, "Popen",
+                        lambda cmd, **kw: FakeProc(cmd, _stream(leak=False), _work))
+
+    def scorer(*a, **k):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        agentic.run_attempt(home, "claude-opus-5-5", "high", time_limit_s=60, run_id=RUN_ID,
+                            scorer=scorer)
+    rec = agentic.record_path(home, "claude-opus-5-5", RUN_ID, 0)
+    data = json.loads(rec.read_text())
+    assert data["ok"] is False and data["passed"] is None
+    assert data["error"].startswith("infra: scoring:")
+    assert leaderboard.rows([data]) == []
+    assert not (home / "work" / RUN_ID / "control" / "opencode.json").exists()
+
+    def good(text, model_slug="", workdir=None):
+        r = ScoreResult(case_id="r8_shogun_rust", passed=False, score=0.9,
+                        checks={**dict.fromkeys(agentic.CHECKS, True), "crud": False})
+        r.details.update(hidden_passed=480, hidden_total=490)
+        return r
+
+    again = agentic.rescore(rec, home, scorer=good)
+    assert again["ok"] is True and again["error"] is None
+    [row] = leaderboard.rows([again])
+    assert row.result == "fail: crud" and row.hidden == "480/490"
+
+
+def test_interrupted_session_is_not_rescorable_into_the_ranking(r8_home, monkeypatch):
+    home, _ = r8_home
+
+    class Interrupted(FakeProc):
+        def wait(self, timeout=None):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(agentic.subprocess, "Popen",
+                        lambda cmd, **kw: Interrupted(cmd, _stream(leak=False), _work))
+    with pytest.raises(KeyboardInterrupt):
+        agentic.run_attempt(home, "claude-opus-5-5", "high", time_limit_s=60, run_id=RUN_ID)
+    data = json.loads(agentic.record_path(home, "claude-opus-5-5", RUN_ID, 0).read_text())
+    assert data["ok"] is False and data["error"] == "infra: interrupted before the attempt finished"
+
+
+def test_egress_carries_the_cap_the_agent_never_sees(r8_home, monkeypatch):
+    home, calls = r8_home
+    seen = {}
+
+    def popen(cmd, **kw):
+        seen["cmd"] = cmd
+        return FakeProc(cmd, _stream(leak=False), lambda ws: None)
+
+    monkeypatch.setattr(agentic.subprocess, "Popen", popen)
+    agentic.run_attempt(home, "claude-opus-5-5", "high", time_limit_s=3000, run_id=RUN_ID,
+                        scorer=lambda *a, **k: ScoreResult(case_id="r8_shogun_rust"))
+    run_egress = [c for c in calls if c[:2] == ("run", "-d")][0]
+    i = run_egress.index("--entrypoint")
+    assert run_egress[i + 1] == "timeout"
+    assert run_egress[-2:] == ("3600", "/usr/local/bin/entrypoint.sh")    # 3000 + 600 grace
+    assert not any("3000" in a or "3600" in a or "timeout" in a for a in seen["cmd"])
+
+
+def test_summarize_does_not_mark_an_attempt_ok():
+    steps = [json.dumps({"type": "step_finish", "timestamp": 2, "part": {
+        "tokens": {"input": 5, "output": 1, "reasoning": 0, "cache": {"read": 0, "write": 0}}}})]
+    res = _res()
+    agentic.summarize_opencode(steps, res)
+    assert res.error is None and res.ok is False                # ok only once scored

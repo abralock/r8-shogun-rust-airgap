@@ -219,3 +219,57 @@ def test_score_command_rescored_record(home, monkeypatch, capsys):
     assert data["ok"] is True and data["error"] is None
     assert data["rescored"][-1]["before"]["passed"] is False
     assert "| 1 | Sonnet 5.5 | high | pass |" in (home / "LEADERBOARD.md").read_text()
+
+
+def test_sigterm_cleans_up_and_is_not_ranked(home, monkeypatch, capsys):
+    import os
+    import signal
+    import time
+    from harness import leaderboard
+    docker = FakeDocker([
+        (lambda a: a[:1] == ("run",) and "sh" in a and "-c" in a,
+         (0, "allowed=401 blocked=000 direct=000")),
+    ])
+    monkeypatch.setattr(agentic, "_docker_out", docker)
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/usr/bin/docker")
+    control = {}
+
+    class Proc:
+        """The sandbox runs until the runner gets `docker stop` (SIGTERM)."""
+
+        def __init__(self, cmd, **kw):
+            c = Path(cmd[cmd.index("-v", cmd.index("-v") + 1) + 1].split(":")[0])
+            control["key"] = c / "opencode.json"
+            assert control["key"].is_file()
+            self.stdout, self.returncode = iter(()), None
+
+        def wait(self, timeout=None):
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(5)
+            raise AssertionError("SIGTERM did not interrupt the run")
+
+    monkeypatch.setattr(agentic.subprocess, "Popen", Proc)
+    before = signal.getsignal(signal.SIGTERM)
+    rc = cli.main(["run", "--model", "litellm/claude-opus-5-5", "--variant", "high"])
+    assert rc == 130
+    assert signal.getsignal(signal.SIGTERM) is before                   # restored
+    removed = [c for c in docker.calls if c[:2] == ("rm", "-f")]
+    assert any(any(a.startswith("r8-sandbox-") for a in c) and
+               any(a.startswith("r8-egress-") for a in c) for c in removed)
+    assert any(c[:2] == ("network", "rm") for c in docker.calls)
+    assert not control["key"].exists()
+    recs = leaderboard.load_records(home)
+    assert len(recs) == 1 and recs[0]["ok"] is False and recs[0]["error"].startswith("infra:")
+    assert leaderboard.rows(recs) == []
+    assert "interrupted" in capsys.readouterr().out
+
+
+def test_run_removes_a_key_left_by_a_killed_run(home, monkeypatch):
+    stale = home / "work" / "20261101T000000Z" / "control" / "opencode.json"
+    stale.parent.mkdir(parents=True)
+    stale.write_text('{"apiKey": "sk-test-key-for-cli"}')
+    _install(monkeypatch, FakeDocker())
+    monkeypatch.setattr(agentic, "run_attempt", lambda *a, **k: agentic.AgenticResult(
+        model_slug="m", model_name="m", run_id=k["run_id"], ok=True, passed=False))
+    assert cli.main(["run", "--model", "litellm/claude-opus-5-5"]) == 0
+    assert not stale.exists()
