@@ -10,7 +10,7 @@ path, next to the Docker socket:
 
     docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \\
       -v /srv/r8:/srv/r8 -e R8_HOME=/srv/r8 -e R8_TESTS_KEY \\
-      ghcr.io/abralock/r8-runner:v1.0.1 run --model litellm/claude-opus-5-5 --variant high
+      ghcr.io/abralock/r8-runner:v1.1.0 run --model litellm/claude-opus-5-5 --variant high
 
 `run` = the doctor's checks, the lock (one run per R8_HOME), the attempts,
 their scores, and R8_HOME/LEADERBOARD.md rewritten.
@@ -176,6 +176,12 @@ def doctor(home: Path, model_id: str | None = None, variant: str | None = None) 
             d.skip(name, "no Docker")
         return False
     present = _check_images(d)
+    if "sandbox" in present:
+        if agentic.java_reference(agentic.image("sandbox")) == agentic.SOURCE_ONLY:
+            d.ok("sandbox Java reference", "source only (no JVM, Maven or jars; the agent reads "
+                 "the original but cannot run it; leaderboard rows are marked †)")
+        else:
+            d.ok("sandbox Java reference", "runnable (Java 8 + Maven cache in the image)")
     if "postgres" in present:
         _check_same_path(d, home)
     else:

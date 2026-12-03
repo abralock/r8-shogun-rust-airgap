@@ -16,12 +16,10 @@ sheet only describes the machine.
   - helpers: chrono, uuid, regex, once_cell, thiserror, anyhow, async-trait,
     tracing, tracing-subscriber, reqwest (rustls, for your own tests)
   - plus their full dependency trees
-- Maven artifacts come from the local Maven repository (`~/.m2/repository`);
-  Maven is set to offline mode, and you should still pass `-o`.
 
 ## Layout of /work
 
-- `reference/shogun-core/`: the original library; the module is
+- `reference/shogun-core/`: the original library's Java source; the module is
   `shogun-core-main`.
 - `reference/reference-app/`: the webapp built on it (see its
   `R8_PATCHES.md` for what was changed from the archetype).
@@ -34,26 +32,17 @@ sheet only describes the machine.
 - PostgreSQL 17, running locally: `psql` connects to database `aidb` as user
   `ai` (PGHOST, PGUSER, PGPASSWORD and PGDATABASE are set); `ai` may create
   databases.
-- Java 8 at `/opt/java8` (not on PATH; there is no other JDK) and Maven 3.8
-  (`mvn`).
 - `curl`, `git`, `python3`.
 
-## Reference server
+## The original is source only
 
-The original, running on the local PostgreSQL, for comparing behaviour:
-
-```sh
-createdb ref
-cd reference/reference-app
-JAVA_HOME=/opt/java8 R8_JDBC_URL=jdbc:postgresql://localhost:5432/ref mvn -o -q -DskipTests jetty:run
-```
-
-- It takes a minute or two to start and listens on port 8081. With `-q`
-  Maven prints nothing once it is up; it is ready when
-  `curl -u admin:shogun http://localhost:8081/rest/users` answers.
-- Demo users: `admin` / `shogun` and `user` / `shogun` (HTTP Basic).
-- On every start it drops and recreates its schema in database `ref` and
-  loads the demo data again.
+There is no Java runtime, Maven or jar in this sandbox, so the original
+cannot be built or run here. Learn its behaviour from its source:
+`reference/shogun-core/shogun-core-main/src/main/java/de/terrestris/shoguncore/`
+(the REST controllers in `rest/`, the services, DAOs, the permission
+evaluators in `security/access/`, the entities in `model/`), and
+`reference/reference-app/` for how the webapp wires it up (Spring XML under
+`src/main/resources/META-INF/spring/`, the demo data the original loads).
 
 ## Your own database
 

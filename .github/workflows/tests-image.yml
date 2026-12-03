@@ -3,7 +3,7 @@
 # image is built into the local daemon, tested without the key (incl. a scan of
 # every decompressed layer for the plaintext tests), and pushed only if that
 # test passed. Tags (tools/ci_tags.sh): main -> sha-<7> + main; the release tag
-# (v1.0.1) only when the git tag is pushed (path filters do not apply to tags).
+# (v1.1.0) only when the git tag is pushed (path filters do not apply to tags).
 name: tests-image
 on:
   push:
@@ -26,7 +26,7 @@ concurrency:
   cancel-in-progress: false
 env:
   REG: ghcr.io/abralock
-  RELEASE: v1.0.1
+  RELEASE: v1.1.0
 jobs:
   build:
     runs-on: ubuntu-latest

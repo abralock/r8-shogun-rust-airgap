@@ -70,13 +70,19 @@ EGRESS_GRACE_S = 600
 NO_PROXY = "localhost,127.0.0.1,::1"
 EGRESS_PROBE_BLOCKED = "https://example.com/"
 OPENCODE_VERSION_LABEL = "r8.opencode.version"
+# r8-sandbox v1.1.0+ is labelled r8.java.reference=none: the original Java
+# source is there, but no JVM, Maven or jars, so the original cannot be run
+# (the jars are what corporate image scanners reject). Unlabelled (v1.0.x)
+# sandboxes can run it.
+JAVA_REFERENCE_LABEL = "r8.java.reference"
+RUNNABLE, SOURCE_ONLY = "runnable", "source-only"
 AGENT_USER = "agent"                     # the sandbox user opencode runs as
 MIRROR_ENVS = ("R8_CARGO_MIRROR", "R8_MAVEN_MIRROR")
 IMAGES = {                               # kind -> (override env, published image)
-    "sandbox": ("R8_SANDBOX_IMAGE", "ghcr.io/abralock/r8-sandbox:v1.0.1"),
-    "egress": ("R8_EGRESS_IMAGE", "ghcr.io/abralock/r8-egress:v1.0.1"),
-    "scorer-rust": ("R8_RUST_IMAGE", "ghcr.io/abralock/r8-scorer-rust:v1.0.1"),
-    "tests": ("R8_TEST_IMAGE", "ghcr.io/abralock/r8-tests:v1.0.1"),
+    "sandbox": ("R8_SANDBOX_IMAGE", "ghcr.io/abralock/r8-sandbox:v1.1.0"),
+    "egress": ("R8_EGRESS_IMAGE", "ghcr.io/abralock/r8-egress:v1.1.0"),
+    "scorer-rust": ("R8_RUST_IMAGE", "ghcr.io/abralock/r8-scorer-rust:v1.1.0"),
+    "tests": ("R8_TEST_IMAGE", "ghcr.io/abralock/r8-tests:v1.1.0"),
     "postgres": ("R8_PG_IMAGE", "ghcr.io/abralock/r8-postgres:17-alpine"),
 }
 
@@ -93,13 +99,15 @@ SYSTEM_NOTE = (
     "until the goal is met. Do not delete, skip or disable tests to make them pass. "
     "There is no human to ask; make reasonable decisions and keep going.\n\n"
     "Internet access: the sandbox reaches only the model API; it has no other internet. "
-    "Rust crates come from a local registry and Maven artifacts from a local repository, "
-    "both already in the image. Use "
+    "{offline} Use "
     "the registries only to install the project's dependencies. Do not look up, "
     "download or copy a published solution, a newer version of this project, or the "
     "generator or templates it was made from, from any source, npm included. The "
     "result must be your own migration of the code in /work."
 )
+_OFFLINE = {RUNNABLE: "Rust crates come from a local registry and Maven artifacts from a local "
+                      "repository, both already in the image.",
+            SOURCE_ONLY: "Rust crates come from a local registry, already in the image."}
 
 GOAL = ("rust/ is a Cargo project whose `cargo build --release --locked` and `cargo test "
         "--release --locked` pass; started with DATABASE_URL (a PostgreSQL database with "
@@ -112,12 +120,13 @@ GOAL = ("rust/ is a Cargo project whose `cargo build --release --locked` and `ca
 _PG_NOTE = ("A PostgreSQL 17 server is running in this sandbox: `psql` connects to "
             "database aidb as user ai (PGHOST/PGUSER/PGPASSWORD/PGDATABASE are set).")
 
-TASK_NOTE = ("Write the Rust service in rust/ (create it). Rust 1.100.0 (cargo, rustc) is "
-             "installed, and crates come from a local registry (see AGENTS.md); there is no "
-             "internet. "
-             "reference/shogun-core/ is the original library (the module shogun-core-main) "
-             "and reference/reference-app/ the webapp built on it (see its R8_PATCHES.md); "
-             "schema.sql, in the current directory, is the database schema. You may run the "
+_TASK_HEAD = ("Write the Rust service in rust/ (create it). Rust 1.100.0 (cargo, rustc) is "
+              "installed, and crates come from a local registry (see AGENTS.md); there is no "
+              "internet. "
+              "reference/shogun-core/ is the original library (the module shogun-core-main) "
+              "and reference/reference-app/ the webapp built on it (see its R8_PATCHES.md); "
+              "schema.sql, in the current directory, is the database schema. ")
+TASK_NOTE = (_TASK_HEAD + "You may run the "
              "original to compare: `createdb ref`, then in reference/reference-app "
              "`JAVA_HOME=/opt/java8 R8_JDBC_URL=jdbc:postgresql://localhost:5432/ref "
              "mvn -q -DskipTests jetty:run` (a minute or two to start; port 8081; "
@@ -126,6 +135,13 @@ TASK_NOTE = ("Write the Rust service in rust/ (create it). Rust 1.100.0 (cargo, 
              "recreates its schema in that database and loads demo data (users admin/shogun "
              "and user/shogun). Give your own service a separate database, for example "
              "`createdb port && psql -d port -f schema.sql`. " + _PG_NOTE)
+# The source-only sandbox: no JVM, so the original's behaviour is read from its source.
+TASK_NOTE_SOURCE_ONLY = (_TASK_HEAD + "The original cannot be run here: this sandbox has no "
+                         "Java runtime, so learn its behaviour from its source. Give your own "
+                         "service its own database, for example "
+                         "`createdb port && psql -d port -f schema.sql`. " + _PG_NOTE)
+RUN_SENTENCE = "Its source is in `reference/` and you can run it (below) and compare."
+RUN_SENTENCE_SOURCE_ONLY = "Its source is in `reference/`; read it to see what it does."
 
 DELIVERABLES = ["rust/**"]
 EXCLUDE = ["rust/target/**", "**/target/**"]
@@ -144,28 +160,40 @@ OPENCODE_ENV_FLAGS = {
 }
 
 
-def task_prompt() -> str:
+def task_prompt(java_reference: str = RUNNABLE) -> str:
     """prompt.md with its output-format section replaced by the workspace note
-    (the agent edits files instead of replying)."""
+    (the agent edits files instead of replying). With a source-only sandbox the
+    prompt does not offer to run the original."""
     text = (CASE_DIR / "prompt.md").read_text(encoding="utf-8")
+    note = TASK_NOTE
+    if java_reference == SOURCE_ONLY:
+        if RUN_SENTENCE not in text:
+            raise RuntimeError("prompt.md: the 'you can run it' sentence moved; update RUN_SENTENCE")
+        text = text.replace(RUN_SENTENCE, RUN_SENTENCE_SOURCE_ONLY)
+        note = TASK_NOTE_SOURCE_ONLY
     out, skipping = [], False
     for line in text.splitlines():
         if line.startswith("## "):
             low = line.lower()
             skipping = "output" in low or "deliverable" in low or "what you deliver" in low
             if skipping:
-                out += ["## Workspace", "", TASK_NOTE, ""]
+                out += ["## Workspace", "", note, ""]
                 continue
         if not skipping:
             out.append(line)
     if "## Workspace" not in out:
-        out += ["", "## Workspace", "", TASK_NOTE]
+        out += ["", "## Workspace", "", note]
     return "\n".join(out).strip() + "\n"
 
 
-def system_text() -> str:
+def system_note(java_reference: str = RUNNABLE) -> str:
+    return SYSTEM_NOTE.replace("{offline}", _OFFLINE[java_reference])
+
+
+def system_text(java_reference: str = RUNNABLE) -> str:
     """/gate1/system.md: the task goes to the model once, here."""
-    return SYSTEM_NOTE + "\n\n# The task\n\n" + task_prompt()
+    return (system_note(java_reference) + "\n\n# The task\n\n"
+            + task_prompt(java_reference))
 
 
 # --------------------------------------------------------------------------- #
@@ -224,6 +252,7 @@ class AgenticResult:
     mirror: bool = False                        # R8_CARGO_MIRROR / R8_MAVEN_MIRROR set
     cargo_mirror: str | None = None             # R8_CARGO_MIRROR (the scorer fetches from it)
     docker_suffix: str | None = None            # this attempt's container/network name suffix
+    java_reference: str = RUNNABLE              # "source-only": the agent could not run the original
     time_limit_s: int = DEFAULT_TIME_LIMIT_S
     time_limit_told: bool = False
     track: str | None = None
@@ -398,13 +427,16 @@ def _mirror_host(value: str) -> str | None:
     return urlparse(value if "://" in value else f"https://{value}").hostname
 
 
-def mirror_env() -> dict[str, str]:
-    return {k: os.environ[k] for k in MIRROR_ENVS if os.environ.get(k)}
+def mirror_env(java_reference: str = RUNNABLE) -> dict[str, str]:
+    """The mirror switches that apply. A source-only sandbox has no Maven, so
+    R8_MAVEN_MIRROR does nothing there and is left out (no Nexus host opened)."""
+    envs = MIRROR_ENVS if java_reference == RUNNABLE else ("R8_CARGO_MIRROR",)
+    return {k: os.environ[k] for k in envs if os.environ.get(k)}
 
 
-def allow_hosts(template: dict) -> list[str]:
+def allow_hosts(template: dict, mirrors: dict[str, str] | None = None) -> list[str]:
     hosts = [config.litellm_host(template)]
-    for value in mirror_env().values():
+    for value in (mirror_env() if mirrors is None else mirrors).values():
         h = _mirror_host(value)
         if h and h not in hosts:
             hosts.append(h)
@@ -553,6 +585,13 @@ def write_key_file(control: Path, data: dict, ids: tuple[int, int]) -> Path:
               "config is readable by other local users for this attempt", file=sys.stderr,
               flush=True)
     return key_file
+
+
+def java_reference(sandbox_image: str) -> str:
+    """SOURCE_ONLY when the sandbox image is labelled r8.java.reference=none."""
+    rc, out = _docker_out("image", "inspect", "--format",
+                          f'{{{{index .Config.Labels "{JAVA_REFERENCE_LABEL}"}}}}', sandbox_image)
+    return SOURCE_ONLY if rc == 0 and out.strip() == "none" else RUNNABLE
 
 
 def agent_version() -> str | None:
@@ -804,12 +843,18 @@ def run_attempt(r8_home: Path, model_id: str, variant: str | None,
     snaps: list[tuple[int, str]] = []
     stage = "setup"                                 # setup | session | scoring
     try:
+        res.java_reference = java_reference(image("sandbox"))
+        if res.java_reference == SOURCE_ONLY and os.environ.get("R8_MAVEN_MIRROR"):
+            print("note: R8_MAVEN_MIRROR is ignored: this sandbox has no Maven",
+                  file=sys.stderr, flush=True)
+        mirrors = mirror_env(res.java_reference)
+        res.mirror, res.cargo_mirror = bool(mirrors), mirrors.get("R8_CARGO_MIRROR")
         (control / "prompt.txt").write_text(f"/goal {GOAL}", encoding="utf-8")
-        (control / "system.md").write_text(system_text(), encoding="utf-8")
+        (control / "system.md").write_text(system_text(res.java_reference), encoding="utf-8")
         write_key_file(control, config.render_attempt_config(template, model_id, variant),
                        agent_ids(image("sandbox")))
         res.agent_version = agent_version()
-        start_egress(n, allow_hosts(template), time_limit_s + EGRESS_GRACE_S, created)
+        start_egress(n, allow_hosts(template, mirrors), time_limit_s + EGRESS_GRACE_S, created)
         check_egress(n, template)
         extra = [f"{k}={v}" for k, v in mirrors.items()] + config.env_refs(template)
         cmd = opencode_command(n, ws, control, config.model_ref(model_id, variant), extra_env=extra)

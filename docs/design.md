@@ -336,3 +336,33 @@ break the 60 s start limit and the build timeouts:
   `opencode debug config`.
 - Image size trimming (drop Chromium, Node and Java 17 if nothing r8 uses
   needs them).
+
+## Addendum, v1.1.0 (2026-12-03): source-only sandbox
+
+The corporate image scanner accepted every v1.0.1 image except
+`r8-sandbox`. A Trivy comparison showed why: the Debian OS findings of the
+sandbox (308 high / 5 critical) match those of `r8-scorer-rust`, which
+passed, but the sandbox also carried the reference app's 2017-era Maven
+cache (631 Java archives; 103 high / 32 critical findings: log4j 1.2,
+jackson-databind 2.9, commons-collections 3.2.1, h2 1.4, Spring 4.3, …).
+Upgrading those libraries would change the behaviour the 490 hidden tests
+pin, so the owner chose to drop the runnable reference instead:
+
+- `r8-sandbox:v1.1.0` has the shogun-core and reference-app **source** but no
+  JVM, Maven, `~/.m2` or any `.jar/.war/.ear/.class` (the build and the image
+  test fail if one appears), and runs `apt-get upgrade` for Debian's fixable
+  findings. It is labelled `r8.java.reference=none`.
+- The runner reads the label. For a source-only sandbox it drops the "you
+  can run the original" sentences from the prompt (AGENTS.md likewise),
+  ignores `R8_MAVEN_MIRROR`, and records `"java_reference": "source-only"`.
+- The leaderboard marks such rows with † and a note, and never merges them
+  with runnable-reference rows. Hidden tests, checks and the 8 h rules are
+  unchanged. Slide 65's agents could run the original (Opus 5.5 did), so †
+  rows are a slightly harder version of the same task.
+- `R8_SANDBOX_IMAGE=ghcr.io/abralock/r8-sandbox:v1.0.1` restores the runnable
+  reference if the jars are ever allowed.
+
+Correction to the mirror section above: with `R8_CARGO_MIRROR` the scorer's
+`cargo fetch` runs in the port's directory with a route out and honours a
+model-written `.cargo/config.toml`, so model-controlled code can run there.
+This is unfixed; the README tells owners not to set the switch.

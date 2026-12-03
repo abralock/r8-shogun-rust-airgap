@@ -19,6 +19,10 @@ and the mirror flag: such a run never becomes, or changes, a ranked row.
   passing attempts.
 - Input: fresh input + cache reads + cache writes.
 - Cost: opencode's own figure when above 0, else the estimate, else n/a.
+- Model †: the attempt ran in a source-only sandbox (r8-sandbox v1.1.0+, no
+  JVM): the agent could read the original Java code but not run it, as slide
+  65's agents could. Such attempts get rows of their own, never merged with
+  runnable-reference attempts of the same model.
 """
 
 from __future__ import annotations
@@ -42,6 +46,11 @@ RECORD_GLOB = "*.r8_shogun_rust.*.json"
 STANDARD_TIME_LIMIT_S = 28800            # slide 65's cap
 NONSTANDARD_TITLE = ("Non-standard runs (time limit or mirror differs from the slide-65 rules)")
 NONSTANDARD_COLUMNS = ["Model", "Thinking", "Cap (min)", "Mirror", *COLUMNS[3:]]
+SOURCE_ONLY = "source-only"
+SOURCE_ONLY_MARK = " †"
+SOURCE_ONLY_NOTE = ("† source-only sandbox: the agent could read the original Java code but "
+                    "not run it (no JVM in r8-sandbox v1.1.0+). Slide 65's agents could run "
+                    "it, so compare these rows with slide 65 with that in mind.")
 
 
 def result_label(checks: dict[str, bool], passed: bool) -> str:
@@ -55,6 +64,10 @@ def result_label(checks: dict[str, bool], passed: bool) -> str:
         if not checks.get(key):
             return f"fail: {SHORT[key]}"
     return "fail"
+
+
+def source_only(rec: dict) -> bool:
+    return rec.get("java_reference") == SOURCE_ONLY
 
 
 def thinking(rec: dict) -> str:
@@ -149,7 +162,8 @@ def _row(group: list[dict]) -> Row:
                                                   "cache_write_tokens"))
     cost = _cost(first)
     return Row(
-        model=str(first.get("model_name") or first.get("model_slug") or "?"),
+        model=str(first.get("model_name") or first.get("model_slug") or "?")
+        + (SOURCE_ONLY_MARK if source_only(first) else ""),
         thinking=thinking(first),
         result=result_label(checks, passed),
         checks_passed=f"{_pct(share)} ({n_checks}/{len(CHECK_ORDER)})",
@@ -187,7 +201,8 @@ def _groups(records: list[dict], standard: bool) -> list[Row]:
         if is_standard(rec) != standard:
             continue
         name = str(rec.get("model_name") or rec.get("model_slug") or "?")
-        key = (name, thinking(rec), _time_limit(rec), bool(rec.get("mirror")))
+        key = (name, thinking(rec), _time_limit(rec), bool(rec.get("mirror")),
+               source_only(rec))
         groups.setdefault(key, []).append(rec)
     return sorted((_row(g) for g in groups.values()), key=lambda r: r.sort_key)
 
@@ -222,6 +237,7 @@ def _snapshot_lines(table: list[Row], nonstandard: bool = False) -> list[str]:
 def render(records: list[dict]) -> str:
     table, other = rows(records), nonstandard_rows(records)
     lines = ["# r8 leaderboard", ""]
+    marked = any(r.model.endswith(SOURCE_ONLY_MARK) for r in table + other)
     if not table and not other:
         return "\n".join(lines + ["no scored attempts yet", ""])
     if table:
@@ -242,6 +258,8 @@ def render(records: list[dict]) -> str:
         lines += ["| " + " | ".join(r.nonstandard_cells()) + " |" for r in other]
         lines += ["", footer(records, other), "", "Snapshots:", ""]
         lines += _snapshot_lines(other, nonstandard=True)
+    if marked:
+        lines += ["", SOURCE_ONLY_NOTE]
     return "\n".join(lines) + "\n"
 
 

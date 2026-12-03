@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: tests/image/anon_pull.sh [TAG] [PG_TAG] [TESTS_TAG]
-#   TAG:       tag of crates, sandbox, scorer-rust, egress, runner (default v1.0.1)
+#   TAG:       tag of crates, sandbox, scorer-rust, egress, runner (default v1.1.0)
 #   PG_TAG:    tag of r8-postgres (default 17-alpine)
 #   TESTS_TAG: tag of r8-tests (default TAG)
 # Pulls every published r8 image with no credentials at all (an empty
@@ -10,7 +10,7 @@
 # owner makes it public (github.com/users/abralock/packages/container/<name>/settings).
 # Last line: "anon pull: ok (7/7)".
 set -u
-TAG="${1:-v1.0.1}"
+TAG="${1:-v1.1.0}"
 PG_TAG="${2:-17-alpine}"
 TESTS_TAG="${3:-$TAG}"
 PREFIX="${R8_REGISTRY:-ghcr.io/abralock}"

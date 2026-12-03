@@ -218,3 +218,17 @@ def test_unscored_records_are_not_ranked():
     rec = {**opus(), "ok": True, "passed": None, "checks": {}}
     assert lb.rows([rec]) == []
     assert "no scored attempts yet" in lb.render([rec])
+
+
+def test_source_only_rows_are_marked_and_kept_apart():
+    recs = records()
+    opus = copy.deepcopy(next(r for r in recs if r["model_name"] == "Opus 5.5"))
+    opus["java_reference"] = "source-only"
+    opus["run_id"] += "-so"
+    md = lb.render(recs + [opus])
+    rows = table_rows(md)
+    names = [r[1] for r in rows]
+    assert "Opus 5.5" in names and "Opus 5.5 †" in names      # never merged
+    assert lb.SOURCE_ONLY_NOTE in md
+    # without source-only records the slide-65 table is unchanged and has no note
+    assert lb.SOURCE_ONLY_NOTE not in lb.render(recs)

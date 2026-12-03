@@ -4,24 +4,21 @@
 # way the harness starts it: an empty /work, GATE1_POSTGRES=1, the command run
 # by the entrypoint as user agent. Last line: "sandbox offline: ok".
 #   - entrypoint: seeds an empty /work (and only an empty one), starts
-#     PostgreSQL, runs the command as agent in /work, handles the mirror switches
+#     PostgreSQL, runs the command as agent in /work, handles the cargo mirror switch
 #   - opencode 2.2.5 loads the LiteLLM provider (tests/image/opencode-min.json)
 #     and completes a turn against a local mock of LiteLLM, with no fetch errors;
 #     its grep and glob tools run on the image's ripgrep (no download attempt)
-#   - Java 8 only at /opt/java8, nothing on PATH; Maven offline
-#   - the reference server (command taken from AGENTS.md) starts offline and
-#     answers GET /rest/users as admin within REF_TIMEOUT_S (600 s), both by
-#     default and with R8_MAVEN_MIRROR set (to an unreachable Nexus)
+#   - source-only (v1.1.0+): no JVM, no Maven, no .jar/.war/.ear/.class file
+#     anywhere in the image, label r8.java.reference=none, and AGENTS.md says
+#     the original cannot be run (the jars are what corporate scanners reject)
 #   - cargo new + cargo add axum + cargo build work from the local registry
 set -u
 IMAGE="${1:?usage: $0 IMAGE}"
 here=$(cd "$(dirname "$0")" && pwd)
 name="r8-sandbox-test-$$"
-mirror="$name-mirror"            # the same, with R8_MAVEN_MIRROR set
-REF_TIMEOUT_S="${REF_TIMEOUT_S:-600}"
 failures=0
 tmp=$(mktemp -d)
-cleanup() { docker rm -f "$name" "$mirror" >/dev/null 2>&1 || true; rm -rf "$tmp"; }
+cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; rm -rf "$tmp"; }
 trap cleanup EXIT
 
 pass() { echo "ok   $1"; }
@@ -33,27 +30,21 @@ check() { local label=$1 out; shift
 # as agent in /work, like the harness's command (docker exec skips the entrypoint;
 # it already ran when the container started)
 ag() { docker exec -u agent -w /work "$name" sh -c "$1"; }
-ag_in() { docker exec -u agent -w /work "$1" sh -c "$2"; }
 OC_ENV=(-e OPENCODE_CONFIG=/t/opencode-min.json -e OPENCODE_DISABLE_MODELS_FETCH=1
         -e OPENCODE_DISABLE_AUTOUPDATE=1 -e OPENCODE_DISABLE_PROJECT_CONFIG=1
         -e OPENCODE_DISABLE_CLAUDE_CODE=1)
 oc() { docker exec -u agent -w /work "${OC_ENV[@]}" "$name" sh -c "$1"; }
 
 # -- the container, started as the harness starts it --------------------------
-for c in "$name" "$mirror"; do
-    extra=(); [ "$c" = "$mirror" ] && extra=(-e R8_MAVEN_MIRROR=http://nexus.invalid/)
-    if ! docker run -d --name "$c" --network none -e GATE1_POSTGRES=1 ${extra[@]+"${extra[@]}"} -v "$here:/t:ro" \
-            "$IMAGE" sh -c 'id -un > /tmp/entry-user; pwd >> /tmp/entry-user; exec sleep infinity' \
-            >/dev/null; then
-        echo "sandbox offline: FAIL (container did not start)"; exit 1
-    fi
-done
-for c in "$name" "$mirror"; do
-    for _ in $(seq 1 120); do
-        docker exec "$c" test -s /tmp/entry-user 2>/dev/null && break
-        [ "$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null)" = true ] || break
-        sleep 1
-    done
+if ! docker run -d --name "$name" --network none -e GATE1_POSTGRES=1 -v "$here:/t:ro" \
+        "$IMAGE" sh -c 'id -un > /tmp/entry-user; pwd >> /tmp/entry-user; exec sleep infinity' \
+        >/dev/null; then
+    echo "sandbox offline: FAIL (container did not start)"; exit 1
+fi
+for _ in $(seq 1 120); do
+    docker exec "$name" test -s /tmp/entry-user 2>/dev/null && break
+    [ "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" = true ] || break
+    sleep 1
 done
 check "entrypoint runs the command as agent in /work" \
     sh -c "[ \"\$(docker exec $name cat /tmp/entry-user | tr '\n' ' ')\" = 'agent /work ' ]"
@@ -72,32 +63,21 @@ check "a non-empty /work is left as it is" \
 check "PostgreSQL 17 up (GATE1_POSTGRES=1), agent can createdb" \
     ag 'psql -tAc "show server_version" | grep -q "^17\." && createdb probe && dropdb probe'
 
-# -- reference server, started now (slow under emulation), checked at the end -------
-refcmd=$(docker exec "$name" sh -c "grep -m1 '^ *JAVA_HOME=.*jetty:run' /work/AGENTS.md" 2>/dev/null \
-         | sed -e 's/^ *//' -e 's/`//g')
-if [ -n "$refcmd" ] && echo "$refcmd" | grep -q ' mvn -o '; then
-    pass "AGENTS.md has the offline reference-server command"
-    for c in "$name" "$mirror"; do
-        ag_in "$c" 'createdb ref' >/dev/null 2>&1
-        docker exec -d -u agent -w /work/reference/reference-app "$c" \
-            sh -c "$refcmd > /tmp/ref.log 2>&1"
-    done
-    ref_started=$(date +%s)
-else
-    fail "AGENTS.md has the offline reference-server command" "got: '$refcmd'"
-fi
-
 # -- toolchains --------------------------------------------------------------------
 check "opencode --version is opencode v2.2.5" \
     sh -c "[ \"\$(docker exec -u agent $name opencode --version)\" = 'opencode v2.2.5' ]"
-check "no java on PATH, no system JDK; Java 8 at /opt/java8" \
-    ag '! command -v java && ! command -v javac && test ! -e /usr/lib/jvm &&
-        /opt/java8/bin/java -version 2>&1 | grep -q "version \"1\.8\."'
-check "mvn 3.8 runs on JAVA_HOME=/opt/java8" \
-    ag 'mvn -v | grep -q "^Apache Maven 3\.8\." && mvn -v | grep -q "Java version: 1\.8\."'
-check "Maven settings.xml is offline" \
-    ag 'grep -q "<offline>true</offline>" "$HOME/.m2/settings.xml" &&
-        test -d "$HOME/.m2/repository/org/eclipse/jetty"'
+check "source-only: no java, javac or mvn, no JDK directory, no ~/.m2" \
+    ag '! command -v java && ! command -v javac && ! command -v mvn &&
+        test ! -e /usr/lib/jvm && test ! -e /opt/java8 && test ! -e /opt/maven &&
+        test ! -e "$HOME/.m2"'
+check "source-only: no .jar/.war/.ear/.class file anywhere in the image" \
+    sh -c "out=\$(docker exec $name find / -xdev \\( -path /proc -o -path /sys \\) -prune -o -type f \\
+               \\( -name '*.jar' -o -name '*.war' -o -name '*.ear' -o -name '*.class' \\) -print 2>&1);
+           [ -z \"\$out\" ] || { echo \"\$out\" | head; false; }"
+check "label r8.java.reference=none (the harness drops the run-the-original prompt)" \
+    sh -c "[ \"\$(docker image inspect -f '{{index .Config.Labels \"r8.java.reference\"}}' '$IMAGE')\" = none ]"
+check "AGENTS.md: the original is source only, no reference-server command" \
+    ag 'grep -q "^## The original is source only" AGENTS.md && ! grep -qE "jetty:run|/opt/java8|mvn " AGENTS.md'
 
 # -- opencode with the LiteLLM provider, no network --------------------------------
 out=$(oc 'opencode debug config 2>&1; echo "rc=$?"' 2>&1)
@@ -125,7 +105,7 @@ check "ripgrep on PATH (opencode's grep/glob/list tools)" \
 # A turn whose model answer is a grep, then a glob tool call: the tools must run
 # offline on the image's rg (2.2.5 otherwise downloads ripgrep from GitHub).
 out=$(oc '(python3 /t/mock_litellm.py 4001 /tmp/mock-tools.log \
-              "grep={\"pattern\":\"Reference server\",\"path\":\"/work\"}" \
+              "grep={\"pattern\":\"The original is source only\",\"path\":\"/work\"}" \
               "glob={\"pattern\":\"**/R8_PATCHES.md\",\"path\":\"/work\"}" &) ; sleep 1
           sed "s#127.0.0.1:4000#127.0.0.1:4001#" /t/opencode-min.json > /tmp/oc-tools.json
           OPENCODE_CONFIG=/tmp/oc-tools.json timeout 300 opencode run --standalone --format json \
@@ -154,45 +134,15 @@ fi
 check "cargo new + cargo add axum + cargo build, offline" \
     ag 'rm -rf /tmp/t && cargo new -q /tmp/t && cd /tmp/t && cargo add -q axum && cargo build -q'
 
-# -- mirror switches ---------------------------------------------------------------
+# -- cargo mirror switch -----------------------------------------------------------
 out=$(docker run --rm --network none -e R8_CARGO_MIRROR=https://nexus.example/repository/crates/ \
-          -e R8_MAVEN_MIRROR=https://nexus.example/repository/maven/ -e GATE1_PROXY_HOST=egress \
-          "$IMAGE" sh -c 'cat "$CARGO_HOME/config.toml"; echo ---; cat "$HOME/.m2/settings.xml"' 2>&1)
+          -e GATE1_PROXY_HOST=egress "$IMAGE" sh -c 'cat "$CARGO_HOME/config.toml"' 2>&1)
 if echo "$out" | grep -q 'registry = "sparse+https://nexus.example/repository/crates/"' \
         && echo "$out" | grep -q 'replace-with = "r8-nexus"' && echo "$out" | grep -q 'offline = false' \
-        && echo "$out" | grep -q '<url>https://nexus.example/repository/maven/</url>' \
-        && echo "$out" | grep -q '<mirrorOf>\*</mirrorOf>' && echo "$out" | grep -q '<offline>false</offline>' \
-        && echo "$out" | grep -q '<host>egress</host>'; then
-    pass "R8_CARGO_MIRROR / R8_MAVEN_MIRROR rewrite cargo and Maven config"
+        && echo "$out" | grep -q 'proxy = "egress:8888"'; then
+    pass "R8_CARGO_MIRROR rewrites the cargo config"
 else
-    fail "R8_CARGO_MIRROR / R8_MAVEN_MIRROR rewrite cargo and Maven config" "$out"
-fi
-
-# -- reference server results ---------------------------------------------------------
-# The AGENTS.md command runs Maven with -q, which also hides Jetty's
-# "Started Jetty Server" line, so readiness is the REST API answering.
-# wait_ref CONTAINER LABEL
-wait_ref() {
-    local c=$1 label=$2 status=timeout code took
-    while [ $(( $(date +%s) - ref_started )) -lt "$REF_TIMEOUT_S" ]; do
-        code=$(ag_in "$c" 'curl -s -o /dev/null -w "%{http_code}" -u admin:shogun http://localhost:8081/rest/users' 2>/dev/null)
-        if [ "$code" = 200 ]; then status=started; break; fi
-        if docker exec "$c" grep -qE 'BUILD FAILURE|Failed startup|\[ERROR\]' /tmp/ref.log 2>/dev/null; then
-            status=failed; break
-        fi
-        sleep 5
-    done
-    took=$(( $(date +%s) - ref_started ))
-    if [ "$status" = started ]; then
-        pass "reference server (AGENTS.md command, $label) up offline in ${took}s: GET /rest/users as admin -> 200"
-    else
-        fail "reference server (AGENTS.md command, $label) up within ${REF_TIMEOUT_S}s ($status after ${took}s)" \
-            "$(docker exec "$c" sh -c 'grep -E "ERROR|Caused by|Could not|offline" /tmp/ref.log | head -20; tail -5 /tmp/ref.log' 2>&1)"
-    fi
-}
-if [ -n "${ref_started:-}" ]; then
-    wait_ref "$name" "default"
-    wait_ref "$mirror" "R8_MAVEN_MIRROR=http://nexus.invalid/"
+    fail "R8_CARGO_MIRROR rewrites the cargo config" "$out"
 fi
 
 if [ "$failures" = 0 ]; then echo "sandbox offline: ok"; exit 0; fi

@@ -25,7 +25,8 @@ def test_system_note_offline():
     assert "Maven Central" not in agentic.SYSTEM_NOTE
     assert ("Internet access: the sandbox reaches only the model API; it has no other internet. "
             "Rust crates come from a local registry and Maven artifacts from a local repository, "
-            "both already in the image.") in agentic.SYSTEM_NOTE
+            "both already in the image.") in agentic.system_note()
+    assert "{offline}" not in agentic.system_text()
     prompt = agentic.task_prompt()
     assert "crates.io" not in prompt and "Maven Central" not in prompt
     assert "crates come from a local registry (see AGENTS.md); there is no internet" in prompt
@@ -567,3 +568,56 @@ def test_no_cargo_mirror_scorer_gets_no_extra_argument(r8_home, monkeypatch):
     res = agentic.run_attempt(home, "claude-opus-5-5", "high", time_limit_s=60, run_id=RUN_ID,
                               scorer=scorer)
     assert res.ok and res.cargo_mirror is None
+
+
+# ------------------------------------------- v1.1.0: source-only sandbox ---
+def test_source_only_prompt_never_offers_to_run_the_original():
+    system = agentic.system_text(agentic.SOURCE_ONLY)
+    for gone in ("jetty:run", "/opt/java8", "mvn", "Maven", "you can run it", "You may run"):
+        assert gone not in system, gone
+    assert ("Rust crates come from a local registry, already in the image." in system)
+    assert "The original cannot be run here: this sandbox has no Java runtime" in system
+    assert agentic.RUN_SENTENCE_SOURCE_ONLY in system
+    assert system.count("## The slice") == 1 and system.count("## Workspace") == 1
+    # the runnable prompt is unchanged
+    assert agentic.RUN_SENTENCE in agentic.system_text()
+    assert "jetty:run" in agentic.system_text()
+
+
+@pytest.mark.parametrize("label,expected", [("none\n", "source-only"), ("", "runnable"),
+                                            ("<no value>", "runnable")])
+def test_java_reference_from_the_image_label(monkeypatch, label, expected):
+    seen = []
+    monkeypatch.setattr(agentic, "_docker_out", lambda *a, **k: seen.append(a) or (0, label))
+    assert agentic.java_reference("img") == expected
+    assert seen[0][:2] == ("image", "inspect") and "r8.java.reference" in seen[0][3]
+
+
+def test_source_only_attempt_drops_maven_mirror_and_is_recorded(r8_home, monkeypatch):
+    home, calls = r8_home
+    base = agentic._docker_out
+
+    def docker(*args, timeout=600):
+        if args[:2] == ("image", "inspect") and "r8.java.reference" in " ".join(args):
+            return 0, "none"
+        return base(*args, timeout=timeout)
+
+    monkeypatch.setattr(agentic, "_docker_out", docker)
+    monkeypatch.setenv("R8_MAVEN_MIRROR", "https://maven.corp/repository/public/")
+    seen = {}
+
+    def popen(cmd, **kw):
+        seen["cmd"] = cmd
+        seen["system"] = (home / "work" / RUN_ID / "control" / "system.md").read_text()
+        return FakeProc(cmd, _stream(leak=False), lambda ws: None)
+
+    monkeypatch.setattr(agentic.subprocess, "Popen", popen)
+    res = agentic.run_attempt(home, "claude-opus-5-5", "low", time_limit_s=60, run_id=RUN_ID,
+                              scorer=lambda *a, **k: ScoreResult(case_id="r8_shogun_rust"))
+    assert res.java_reference == "source-only" and res.mirror is False
+    assert not any("R8_MAVEN_MIRROR" in a for a in seen["cmd"])
+    assert "jetty:run" not in seen["system"] and "cannot be run here" in seen["system"]
+    run_egress = [c for c in calls if c[:2] == ("run", "-d")][0]
+    assert "R8_ALLOW_HOSTS=litellm.corp" in run_egress
+    rec = home / "runs" / "claude-opus-5-5" / RUN_ID / f"claude-opus-5-5.r8_shogun_rust.{RUN_ID}.json"
+    assert json.loads(rec.read_text())["java_reference"] == "source-only"
