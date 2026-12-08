@@ -1,73 +1,80 @@
-# r8-sandbox-java: a runnable original with patched libraries ("option A")
+# r8-sandbox-java: a runnable original that passes vulnerability scanners
 
 `ghcr.io/abralock/r8-sandbox-java` is the source-only `r8-sandbox` plus what the
-agent needs to **run** the original Java app, as on slide 65:
+agent needs to **run** the original app and compare, as on slide 65. It is
+optional: select it with `-e R8_SANDBOX_IMAGE=ghcr.io/abralock/r8-sandbox-java:v1.3.0`.
+Its leaderboard rows carry **no †**, and `doctor` reports "runnable, modernised".
 
-* Java 8 (Temurin) in `/opt/java8`, not on `PATH`;
-* Maven 3.9.16, offline;
-* a local Maven repository resolved fresh from
-  [images/sandbox-java/pom.xml](../images/sandbox-java/pom.xml).
+## What the agent sees
 
-The task prompt offers the agent the same command as slide 65
-(`JAVA_HOME=/opt/java8 ... mvn -q -DskipTests jetty:run`), and leaderboard rows
-carry **no †**. `doctor` reports "runnable, patched libraries".
+* `/work/reference/` is the **original 2017 source** (shogun-core at d1881aa
+  and the reference app), unchanged. That is what it ports.
+* To compare, the task prompt gives it one command:
 
-## What is patched
+  ```bash
+  createdb ref
+  R8_JDBC_URL=jdbc:postgresql://localhost:5432/ref r8-reference-app   # port 8081, offline
+  ```
 
-The reference app's `pom.xml` differs from the original only in library versions:
+  That starts the reference app **built on current libraries** (below) from
+  `/opt/r8/reference-runtime`. The prompt says so, and that it answers like
+  the original.
 
-| Library | Original | Here |
+## Why a modernised build
+
+The original runs on Java 8, Spring 5.3, Spring Security 5.5, Hibernate 5.4,
+log4j 1.x and Jetty 9.4. Corporate scanners block those jars:
+
+* **v1.1.0** removed the runnable original (source only, †).
+* **v1.2.0** shipped it with every library at its newest Java 8 version
+  (13 accepted exceptions). A corporate scanner still blocked it: 8 critical
+  CVEs, fixed only in Spring 7, Spring Security 7 and Jetty 12.
+* **v1.3.0** runs a modernised copy instead, with no exceptions.
+
+## The modernised copy
+
+Sources: [images/sandbox-java/modern](../images/sandbox-java/modern)
+(Apache License 2.0; changes listed in its [NOTICE.md](../images/sandbox-java/modern/NOTICE.md)).
+
+| | Original | Modernised |
 |---|---|---|
-| Spring Framework | 5.3.26 | 5.3.39 (last Java 8 release) |
-| Spring Security | 5.5.7 | 5.8.16 (last Java 8 release) |
-| log4j 1.x | 1.2.17 | removed; reload4j 1.2.27 (patched drop-in) |
-| H2 | 1.4.200 | removed (the app runs on PostgreSQL) |
-| PostgreSQL JDBC | 42.4.3 | 42.7.15 |
-| Jackson | 2.14.3 | 2.18.11 |
-| Guava, Gson, commons-io, commons-beanutils, jsoup, jdom2, xalan, spring-ldap | old | newest Java 8 versions |
-| Jetty Maven plugin | 9.4.8 | 9.4.58 |
+| Java | 8 | 21 (Temurin) |
+| Spring Framework / Security | 5.3 / 5.5 | 7.0.11 / 7.0.9 |
+| Hibernate | 5.4 | 7.2 |
+| javax / jakarta | javax | Jakarta EE 11 |
+| Jetty (maven plugin) | 9.4.8 | 12.1.16 (ee11) |
+| Jackson | 2.14 | 2.21 (kept on 2.x so JSON is unchanged) |
+| log4j | 1.2.17 + 2.17 | 2.25 |
+| GeoTools, deegree, H2 | yes | dropped (not used by the app) |
 
-shogun-core itself is unchanged; its jar (and GeoTools, which is not on Maven
-Central) come from the original cache. **The patched app passes all 490 hidden
-tests** recorded from the original, so the benchmark is unchanged.
+Compatibility code keeps the original's behaviour: a Hibernate-5-Criteria shim
+on JPA Criteria, `saveOrUpdate` emulation, Hibernate 5 compatible settings,
+Spring Security XML config with the original's transaction and error
+behaviour, trailing-slash matching and Jetty's LEGACY URI compliance.
 
-## What is left: 13 accepted exceptions
+**Equivalence: the modernised app passes all 490 hidden tests** recorded from
+the original (checked in the spike and again on the built image; see Checks).
 
-Everything else was patched, including the build tools' own libraries (MINA,
-Guava, commons-io and plexus-utils are pinned in the plugin sections of the pom,
-and Maven's bundled Guava is swapped for 33.8.0). What remains is in Spring 5.3.39,
-Spring Security 5.8.16 and Jetty 9.4.58, the newest public releases that run on
-Java 8: the fixes need Spring 6+ (Java 17 and a rewrite of shogun-core) or
-Jetty 9.4.60+ (not on Maven Central).
+Known differences the tests do not cover: column details in the generated
+schema (`timestamp(6)`, some CHECK constraints), the unused `territories`
+table is not created, Hibernate 7 skips redundant UPDATEs, some log and
+exception messages, and features outside the benchmark's slice (GeoServer
+interceptors, uploads, LDAP, mail).
 
-They were accepted by the repository owner on 2026-12-08 (review by
-2027-03-08) in [.trivyignore.r8-sandbox-java](../.trivyignore.r8-sandbox-java),
-so the gate passes. They apply to this image only; every other image still has
-no exceptions. Each line is assessed against the shogun-core source
-(359 Java files) and the reference app:
+## Vulnerabilities
 
-| | CVEs | Why |
-|---|---|---|
-| Feature not used (8) | CVE-2016-1000027, CVE-2026-47884, CVE-2024-38816, CVE-2024-38819, CVE-2026-41842, CVE-2026-41845, CVE-2026-41720, CVE-2026-10050 | HttpInvoker, XsltView, RouterFunctions, Spring resource handlers, JS escaping, LDAP login and Digest auth are not used |
-| Applies in principle (5) | CVE-2026-22732, CVE-2025-22228, CVE-2025-41249, CVE-2026-41850, CVE-2026-2332 | Mitigated by isolation: the app runs only inside the sandbox on localhost, no inbound network, no proxy in front |
-
-## Use it
-
-```bash
-docker pull ghcr.io/abralock/r8-sandbox-java:v1.2.0
-docker run ... -e R8_SANDBOX_IMAGE=ghcr.io/abralock/r8-sandbox-java:v1.2.0 \
-  ghcr.io/abralock/r8-runner:v1.2.0 run --model ... --variant ...
-```
-
-Keep its runs in their own `R8_HOME` if you want to compare them with the
-source-only runs side by side.
+The image passes the gate with **no exceptions** (Trivy: no HIGH or CRITICAL
+finding with a fix available). The build keeps build tools out of the image:
+shogun-core is compiled in a throwaway repository, and the offline Maven
+repository holds only what `mvn -o jetty:run` needs, resolved from Maven
+Central. Maven's bundled Guava is swapped for a fixed version.
 
 ## Checks
 
-* CI (`tests/image/sandbox_java.sh`): no network; Java 8 only under
-  `/opt/java8`; no log4j 1.x or H2; the original starts with the prompt's
-  command and answers `/rest/users` (401 without a login, 200 with one).
+* CI (`tests/image/sandbox_java.sh`): no network; Java 21 only under
+  `/opt/java21`; the modernised jar in the local repository, no log4j 1.x or
+  H2; `/work/reference` is the original source; `r8-reference-app` starts and
+  answers `/rest/users` (401 without a login, 200 with one).
 * The 490 hidden tests need the key, so they are run locally: start the
   original inside the image with the prompt's command and run the hidden-test
-  runner in its network namespace in `--check` mode. Result on 2026-12-08:
-  **490/490**.
+  runner in its network namespace in `--check` mode. All 490 must pass.

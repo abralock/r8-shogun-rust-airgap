@@ -4,7 +4,7 @@
 # are host paths):
 #   docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
 #     -v /srv/r8:/srv/r8 -e R8_HOME=/srv/r8 -e R8_TESTS_KEY \
-#     ghcr.io/abralock/r8-runner:v1.2.0 doctor
+#     ghcr.io/abralock/r8-runner:v1.3.0 doctor
 # /opt/r8 is laid out like the repo (harness/, scorers/, cases/r8_shogun_rust/,
 # config/), because the harness finds the case and the example template next to
 # its own package. The example template is also /opt/r8/opencode.json, used when

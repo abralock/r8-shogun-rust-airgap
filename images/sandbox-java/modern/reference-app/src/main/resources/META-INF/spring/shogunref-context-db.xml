@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<beans xmlns="http://www.springframework.org/schema/beans"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:tx="http://www.springframework.org/schema/tx"
+    xsi:schemaLocation="http://www.springframework.org/schema/beans
+                        http://www.springframework.org/schema/beans/spring-beans.xsd
+                        http://www.springframework.org/schema/tx
+                        http://www.springframework.org/schema/tx/spring-tx.xsd">
+
+    <!-- (Optionally) define a prefix for table names -->
+    <bean id="tablePrefix" class="java.lang.String">
+        <constructor-arg value="${ddl.tablePrefix}" />
+    </bean>
+
+    <!-- HIKARI CP config-->
+    <bean id="hikariConfig" class="com.zaxxer.hikari.HikariConfig">
+        <property name="connectionTestQuery" value="${hikari.testQuery}" />
+        <property name="maximumPoolSize" value="${hikari.maximumPoolSize}" />
+        <property name="dataSourceClassName" value="${hikari.dataSourceClassName}"/>
+        <property name="dataSourceProperties">
+            <props>
+                <prop key="url">${jdbc.url}</prop>
+                <prop key="user">${jdbc.username}</prop>
+                <prop key="password">${jdbc.password}</prop>
+            </props>
+        </property>
+    </bean>
+
+    <bean id="shogunCoreDataSource" class="com.zaxxer.hikari.HikariDataSource" destroy-method="close">
+        <constructor-arg ref="hikariConfig"/>
+    </bean>
+
+    <!-- r8 modernisation: Spring 7 moved native Hibernate support to org.springframework.orm.jpa.hibernate -->
+    <bean id="sessionFactory"
+        class="org.springframework.orm.jpa.hibernate.LocalSessionFactoryBean">
+        <property name="dataSource" ref="shogunCoreDataSource" />
+        <property name="packagesToScan" value="de.terrestris.*.model, de.example.shogunref.model" />
+        <property name="implicitNamingStrategy">
+            <bean class="de.terrestris.shoguncore.util.naming.ImplicitNamingStrategyShogunCore" />
+        </property>
+        <property name="physicalNamingStrategy">
+            <bean class="de.terrestris.shoguncore.util.naming.PhysicalNamingStrategyShogunCore" />
+        </property>
+        <property name="hibernateProperties">
+            <props>
+                <prop key="hibernate.dialect">${hibernate.dialect}</prop>
+                <prop key="hibernate.show_sql">${hibernate.show_sql}</prop>
+                <prop key="hibernate.hbm2ddl.auto">${hibernate.hbm2ddl.auto}</prop>
+                <prop key="hibernate.cache.use_query_cache">${hibernate.cache.use_query_cache}</prop>
+                <!-- r8: off, so rows the tests write with SQL are what every request sees -->
+                <prop key="hibernate.cache.use_second_level_cache">${hibernate.cache.use_second_level_cache}</prop>
+                <prop key="hibernate.generate_statistics">${hibernate.cache.statistics}</prop>
+                <!-- r8 modernisation: Hibernate 5 compatible behaviour -->
+                <prop key="hibernate.id.db_structure_naming_strategy">legacy</prop>
+                <!-- Hibernate 5 join-fetched at most one collection per load; Hibernate 7 would join every
+                     @Fetch(JOIN) collection of the whole graph into one huge SQL statement -->
+                <prop key="hibernate.max_fetch_depth">0</prop>
+                <!-- Hibernate 5 column order in the generated DDL (6.2+ orders columns by type size) -->
+                <prop key="hibernate.column_ordering_strategy">legacy</prop>
+            </props>
+        </property>
+    </bean>
+
+    <!-- r8 modernisation: order 0 keeps the transaction OUTSIDE the method-security checks, as with
+         Spring Security 5 global-method-security (an AccessDeniedException then rolls the transaction back) -->
+    <tx:annotation-driven transaction-manager="transactionManager" order="0" />
+
+    <bean id="transactionManager"
+        class="org.springframework.orm.jpa.hibernate.HibernateTransactionManager">
+        <property name="sessionFactory" ref="sessionFactory" />
+    </bean>
+
+</beans>

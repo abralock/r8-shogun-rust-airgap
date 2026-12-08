@@ -585,7 +585,8 @@ def test_source_only_prompt_never_offers_to_run_the_original():
 
 
 @pytest.mark.parametrize("label,expected", [("none\n", "source-only"), ("", "runnable"),
-                                            ("<no value>", "runnable"), ("patched\n", "runnable")])
+                                            ("<no value>", "runnable"), ("patched\n", "runnable"),
+                                            ("modern\n", "runnable-modern")])
 def test_java_reference_from_the_image_label(monkeypatch, label, expected):
     seen = []
     monkeypatch.setattr(agentic, "_docker_out", lambda *a, **k: seen.append(a) or (0, label))
@@ -628,3 +629,16 @@ def test_java_reference_label_is_the_raw_label_or_empty(monkeypatch):
     assert agentic.java_reference_label("img") == "patched"
     monkeypatch.setattr(agentic, "_docker_out", lambda *a, **k: (1, "No such image"))
     assert agentic.java_reference_label("img") == ""
+
+
+def test_modern_sandbox_prompt_offers_r8_reference_app():
+    system = agentic.system_text(agentic.MODERN)
+    assert "r8-reference-app" in system and "R8_JDBC_URL=jdbc:postgresql://localhost:5432/ref" in system
+    assert "jetty:run" not in system and "/opt/java8" not in system
+    assert agentic.RUN_SENTENCE in system          # the agent may run and compare, as on slide 65
+    assert "Maven artifacts from a local repository" in system
+    assert system.count("## Workspace") == 1
+    # only the source-only sandbox gets the dagger
+    from harness import leaderboard
+    assert not leaderboard.source_only({"java_reference": agentic.MODERN})
+    assert leaderboard.source_only({"java_reference": agentic.SOURCE_ONLY})

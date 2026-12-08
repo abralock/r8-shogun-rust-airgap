@@ -16,7 +16,7 @@ permissions:
   contents: read
 env:
   REG: ghcr.io/abralock
-  RELEASE: v1.2.0
+  RELEASE: v1.3.0
 jobs:
   scan:
     runs-on: ubuntu-latest

@@ -1,0 +1,16 @@
+#!/bin/sh
+# r8-reference-app: start the original reference app on port 8081, offline.
+#   R8_JDBC_URL=jdbc:postgresql://localhost:5432/ref r8-reference-app
+# It is the app in /work/reference built on current libraries (Java 21,
+# Spring 7, Hibernate 7, Jetty 12) so that the image passes vulnerability
+# scanners; it answers like the original. On every start it recreates its
+# schema in that database and loads the demo data (admin/shogun, user/shogun).
+# Runs in the foreground; stop it with Ctrl-C (or kill the mvn process).
+# Extra arguments go to Maven.
+set -e
+dir="${R8_REFERENCE_DIR:-$HOME/.r8-reference-app}"
+rm -rf "$dir"
+cp -R /opt/r8/reference-runtime "$dir"
+cd "$dir"
+export JAVA_HOME=/opt/java21
+exec mvn -B -q -o -DskipTests jetty:run "$@"

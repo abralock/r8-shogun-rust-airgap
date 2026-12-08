@@ -73,18 +73,20 @@ OPENCODE_VERSION_LABEL = "r8.opencode.version"
 # r8-sandbox v1.1.0+ is labelled r8.java.reference=none: the original Java
 # source is there, but no JVM, Maven or jars, so the original cannot be run
 # (the jars are what corporate image scanners reject). Unlabelled (v1.0.x)
-# sandboxes can run it, and so can r8-sandbox-java (label "patched": Java 8 and
-# Maven with every library at its newest Java 8 version, scanner-clean).
+# sandboxes can run it with Java 8 + Maven, and so can r8-sandbox-java v1.2.0
+# (label "patched": the same, with patched Java 8 libraries). r8-sandbox-java
+# v1.3.0+ (label "modern") runs a modernised build of the original (Java 21,
+# Spring 7, Jetty 12; it passes all 490 hidden tests) with `r8-reference-app`.
 JAVA_REFERENCE_LABEL = "r8.java.reference"
-RUNNABLE, SOURCE_ONLY = "runnable", "source-only"
+RUNNABLE, SOURCE_ONLY, MODERN = "runnable", "source-only", "runnable-modern"
 AGENT_USER = "agent"                     # the sandbox user opencode runs as
 MIRROR_ENVS = ("R8_CARGO_MIRROR", "R8_MAVEN_MIRROR")
 IMAGES = {                               # kind -> (override env, published image)
-    "sandbox": ("R8_SANDBOX_IMAGE", "ghcr.io/abralock/r8-sandbox:v1.2.0"),
-    "egress": ("R8_EGRESS_IMAGE", "ghcr.io/abralock/r8-egress:v1.2.0"),
-    "scorer-rust": ("R8_RUST_IMAGE", "ghcr.io/abralock/r8-scorer-rust:v1.2.0"),
-    "tests": ("R8_TEST_IMAGE", "ghcr.io/abralock/r8-tests:v1.2.0"),
-    "postgres": ("R8_PG_IMAGE", "ghcr.io/abralock/r8-postgres:17-alpine-v1.2.0"),
+    "sandbox": ("R8_SANDBOX_IMAGE", "ghcr.io/abralock/r8-sandbox:v1.3.0"),
+    "egress": ("R8_EGRESS_IMAGE", "ghcr.io/abralock/r8-egress:v1.3.0"),
+    "scorer-rust": ("R8_RUST_IMAGE", "ghcr.io/abralock/r8-scorer-rust:v1.3.0"),
+    "tests": ("R8_TEST_IMAGE", "ghcr.io/abralock/r8-tests:v1.3.0"),
+    "postgres": ("R8_PG_IMAGE", "ghcr.io/abralock/r8-postgres:17-alpine-v1.3.0"),
 }
 
 
@@ -108,6 +110,8 @@ SYSTEM_NOTE = (
 )
 _OFFLINE = {RUNNABLE: "Rust crates come from a local registry and Maven artifacts from a local "
                       "repository, both already in the image.",
+            MODERN: "Rust crates come from a local registry and Maven artifacts from a local "
+                    "repository, both already in the image.",
             SOURCE_ONLY: "Rust crates come from a local registry, already in the image."}
 
 GOAL = ("rust/ is a Cargo project whose `cargo build --release --locked` and `cargo test "
@@ -141,6 +145,17 @@ TASK_NOTE_SOURCE_ONLY = (_TASK_HEAD + "The original cannot be run here: this san
                          "Java runtime, so learn its behaviour from its source. Give your own "
                          "service its own database, for example "
                          "`createdb port && psql -d port -f schema.sql`. " + _PG_NOTE)
+# r8-sandbox-java v1.3.0+: the original, built on current libraries, behind one command.
+TASK_NOTE_MODERN = (_TASK_HEAD + "You may run the "
+                    "original to compare: `createdb ref`, then "
+                    "`R8_JDBC_URL=jdbc:postgresql://localhost:5432/ref r8-reference-app` (a minute "
+                    "or two to start; port 8081; offline). It is the app in reference/ built on "
+                    "current library versions (Java 21, Spring 7, Hibernate 7, Jetty 12) so that "
+                    "this sandbox passes security scanners, and it answers like the original; port "
+                    "the code in reference/. On every start it "
+                    "recreates its schema in that database and loads demo data (users admin/shogun "
+                    "and user/shogun). Give your own service a separate database, for example "
+                    "`createdb port && psql -d port -f schema.sql`. " + _PG_NOTE)
 RUN_SENTENCE = "Its source is in `reference/` and you can run it (below) and compare."
 RUN_SENTENCE_SOURCE_ONLY = "Its source is in `reference/`; read it to see what it does."
 
@@ -166,7 +181,7 @@ def task_prompt(java_reference: str = RUNNABLE) -> str:
     (the agent edits files instead of replying). With a source-only sandbox the
     prompt does not offer to run the original."""
     text = (CASE_DIR / "prompt.md").read_text(encoding="utf-8")
-    note = TASK_NOTE
+    note = TASK_NOTE_MODERN if java_reference == MODERN else TASK_NOTE
     if java_reference == SOURCE_ONLY:
         if RUN_SENTENCE not in text:
             raise RuntimeError("prompt.md: the 'you can run it' sentence moved; update RUN_SENTENCE")
@@ -590,15 +605,17 @@ def write_key_file(control: Path, data: dict, ids: tuple[int, int]) -> Path:
 
 def java_reference_label(sandbox_image: str) -> str:
     """The sandbox's r8.java.reference label: "none" (source only, v1.1.0+),
-    "patched" (r8-sandbox-java: runnable, libraries patched), "" (v1.0.x)."""
+    "patched" (r8-sandbox-java v1.2.0), "modern" (r8-sandbox-java v1.3.0+), "" (v1.0.x)."""
     rc, out = _docker_out("image", "inspect", "--format",
                           f'{{{{index .Config.Labels "{JAVA_REFERENCE_LABEL}"}}}}', sandbox_image)
     return out.strip() if rc == 0 else ""
 
 
 def java_reference(sandbox_image: str) -> str:
-    """SOURCE_ONLY when the sandbox image is labelled r8.java.reference=none."""
-    return SOURCE_ONLY if java_reference_label(sandbox_image) == "none" else RUNNABLE
+    """From the sandbox's r8.java.reference label: "none" -> SOURCE_ONLY,
+    "modern" -> MODERN (r8-reference-app), anything else -> RUNNABLE (Java 8 + mvn)."""
+    label = java_reference_label(sandbox_image)
+    return {"none": SOURCE_ONLY, "modern": MODERN}.get(label, RUNNABLE)
 
 
 def agent_version() -> str | None:
@@ -851,8 +868,8 @@ def run_attempt(r8_home: Path, model_id: str, variant: str | None,
     stage = "setup"                                 # setup | session | scoring
     try:
         res.java_reference = java_reference(image("sandbox"))
-        if res.java_reference == SOURCE_ONLY and os.environ.get("R8_MAVEN_MIRROR"):
-            print("note: R8_MAVEN_MIRROR is ignored: this sandbox has no Maven",
+        if res.java_reference != RUNNABLE and os.environ.get("R8_MAVEN_MIRROR"):
+            print("note: R8_MAVEN_MIRROR is ignored: this sandbox's Maven (if any) is offline only",
                   file=sys.stderr, flush=True)
         mirrors = mirror_env(res.java_reference)
         res.mirror, res.cargo_mirror = bool(mirrors), mirrors.get("R8_CARGO_MIRROR")

@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- r8 modernisation (option C): Spring Security 7 XML. Same rules as the original; the removed
+     AccessDecisionManager/WebExpressionVoter and global-method-security are replaced by the
+     authorization-manager based equivalents with the same role hierarchy and permission evaluator. -->
+<beans:beans xmlns="http://www.springframework.org/schema/security"
+       xmlns:beans="http://www.springframework.org/schema/beans"
+       xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+       xsi:schemaLocation="http://www.springframework.org/schema/beans
+                           http://www.springframework.org/schema/beans/spring-beans.xsd
+                           http://www.springframework.org/schema/security
+                           http://www.springframework.org/schema/security/spring-security.xsd">
+
+    <!-- Authentication Manager -->
+    <authentication-manager alias="authenticationManager">
+        <authentication-provider ref="shogunCoreAuthenticationProvider" />
+    </authentication-manager>
+
+    <beans:bean id="basicAuthEntryPoint" class="org.springframework.security.web.authentication.www.BasicAuthenticationEntryPoint">
+        <beans:property name="realmName" value="SHOGun Realm" />
+    </beans:bean>
+
+    <!-- like Spring Security 5's SecurityContextPersistenceFilter: the authenticated context is kept in the HTTP session -->
+    <beans:bean id="httpSessionSecurityContextRepository" class="org.springframework.security.web.context.HttpSessionSecurityContextRepository" />
+
+    <beans:bean id="basicAuthenticationFilter" class="org.springframework.security.web.authentication.www.BasicAuthenticationFilter">
+        <beans:constructor-arg ref="authenticationManager"/>
+        <beans:constructor-arg ref="basicAuthEntryPoint" />
+        <beans:property name="securityContextRepository" ref="httpSessionSecurityContextRepository" />
+    </beans:bean>
+
+    <!-- (Additional) Basic auth security for REST -->
+    <http auto-config='false' entry-point-ref="basicAuthEntryPoint" pattern="/rest/**" use-expressions="true">
+        <expression-handler ref="webExpressionHandler" />
+        <!-- r8: the slice is open to every user; entity permissions decide -->
+        <intercept-url pattern="/rest/users/**" access="hasRole('${role.defaultUserRoleName}')"/>
+        <intercept-url pattern="/rest/users" access="hasRole('${role.defaultUserRoleName}')"/>
+        <intercept-url pattern="/rest/groups/**" access="hasRole('${role.defaultUserRoleName}')"/>
+        <intercept-url pattern="/rest/groups" access="hasRole('${role.defaultUserRoleName}')"/>
+        <intercept-url pattern="/rest/roles/**" access="hasRole('${role.defaultUserRoleName}')"/>
+        <intercept-url pattern="/rest/roles" access="hasRole('${role.defaultUserRoleName}')"/>
+        <intercept-url pattern="/rest/layers/**" access="hasRole('${role.defaultUserRoleName}')"/>
+        <intercept-url pattern="/rest/layers" access="hasRole('${role.defaultUserRoleName}')"/>
+        <intercept-url pattern="/rest/layerdatasources/**" access="hasRole('${role.defaultUserRoleName}')"/>
+        <intercept-url pattern="/rest/layerdatasources" access="hasRole('${role.defaultUserRoleName}')"/>
+        <intercept-url pattern="/rest/layerappearances/**" access="hasRole('${role.defaultUserRoleName}')"/>
+        <intercept-url pattern="/rest/layerappearances" access="hasRole('${role.defaultUserRoleName}')"/>
+        <!-- All other interfaces can only be accessed by admins -->
+        <intercept-url pattern="/**" access="hasRole('${role.superAdminRoleName}')"/>
+        <custom-filter ref="basicAuthenticationFilter" before="FORM_LOGIN_FILTER"/>
+        <csrf disabled="true"/>
+    </http>
+
+    <!-- Web/URL security -->
+    <http auto-config="true" use-expressions="true">
+        <expression-handler ref="webExpressionHandler" />
+        <logout logout-url="/logout" />
+        <csrf disabled="false"/>
+        <intercept-url pattern="/login/**" access="permitAll" />
+        <intercept-url pattern="/user/register.action" access="permitAll" />
+        <intercept-url pattern="/user/activate.action" access="permitAll" />
+        <intercept-url pattern="/user/resetPassword.action" access="permitAll" />
+        <intercept-url pattern="/user/changePassword.action" access="permitAll" />
+        <intercept-url pattern="/**" access="hasRole('${role.defaultUserRoleName}')" />
+    </http>
+
+    <!-- Enables Method Security and Expression-based access control -->
+    <method-security pre-post-enabled="true">
+        <expression-handler ref="methodExpressionHandler" />
+    </method-security>
+
+    <!-- r8 modernisation: rejected requests (e.g. "//") propagate as in Spring Security 5 (HTTP 500), not 400 -->
+    <beans:bean id="requestRejectedHandler" class="de.terrestris.shoguncore.util.web.RethrowingRequestRejectedHandler" />
+
+    <!-- bcrypt password encoder -->
+    <beans:bean id="bcryptEncoder" class="org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder">
+        <beans:constructor-arg value="10"/>
+    </beans:bean>
+
+    <!-- r8 modernisation: with Spring Security 7 XML the provider is instantiated before the transaction
+         auto-proxy creator applies, so its @Transactional(readOnly = true) is applied explicitly here -->
+    <beans:bean id="shogunCoreAuthenticationProvider" class="org.springframework.transaction.interceptor.TransactionProxyFactoryBean">
+        <beans:property name="transactionManager" ref="transactionManager" />
+        <beans:property name="target">
+            <beans:bean class="de.terrestris.shoguncore.security.ShogunCoreAuthenticationProvider">
+                <beans:property name="passwordEncoder" ref="bcryptEncoder" />
+            </beans:bean>
+        </beans:property>
+        <beans:property name="transactionAttributes">
+            <beans:props>
+                <beans:prop key="authenticate">PROPAGATION_REQUIRED,readOnly</beans:prop>
+            </beans:props>
+        </beans:property>
+    </beans:bean>
+
+    <beans:bean id="webExpressionHandler" class="org.springframework.security.web.access.expression.DefaultHttpSecurityExpressionHandler">
+        <beans:property name="roleHierarchy" ref="roleHierarchy" />
+    </beans:bean>
+
+    <beans:bean id="methodExpressionHandler" class="org.springframework.security.access.expression.method.DefaultMethodSecurityExpressionHandler">
+         <beans:property name="permissionEvaluator" ref="permissionEvaluator" />
+         <beans:property name="roleHierarchy" ref="roleHierarchy"/>
+    </beans:bean>
+
+    <beans:bean id="permissionEvaluator" class="de.terrestris.shoguncore.security.access.ShogunCorePermissionEvaluator">
+        <beans:property name="permissionEvaluatorFactory">
+            <beans:bean class="de.example.shogunref.security.access.factory.ProjectEntityPermissionEvaluatorFactory" />
+        </beans:property>
+    </beans:bean>
+
+    <beans:bean id="roleHierarchy" class="org.springframework.security.access.hierarchicalroles.RoleHierarchyImpl" factory-method="fromHierarchy">
+        <beans:constructor-arg>
+            <beans:value>
+                ${role.superAdminRoleName} > ${role.defaultUserRoleName}
+            </beans:value>
+        </beans:constructor-arg>
+    </beans:bean>
+</beans:beans>

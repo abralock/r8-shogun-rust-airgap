@@ -11,7 +11,7 @@
 # own r8-tests exists only once its git tag is pushed).
 set -euo pipefail
 short=${GITHUB_SHA::7}
-release=${RELEASE:?RELEASE must be set (the current release tag, e.g. v1.2.0)}
+release=${RELEASE:?RELEASE must be set (the current release tag, e.g. v1.3.0)}
 tests_release=${TESTS_RELEASE:-$release}
 if [ "${GITHUB_REF_TYPE:-}" = tag ]; then
   tag=$GITHUB_REF_NAME

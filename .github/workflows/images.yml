@@ -12,7 +12,7 @@
 # its report and SBOM as a workflow artifact (docs/vulnerability-policy.md).
 #
 # Tags (tools/ci_tags.sh): a push to main publishes sha-<7> and main only. The
-# release tag (v1.2.0; r8-postgres: 17-alpine-v1.2.0) is published only when the git
+# release tag (v1.3.0; r8-postgres: 17-alpine-v1.3.0) is published only when the git
 # tag is pushed, so a release digest never changes once a scanner approved it.
 name: images
 on:
@@ -28,10 +28,10 @@ concurrency:
   cancel-in-progress: false
 env:
   REG: ghcr.io/abralock
-  RELEASE: v1.2.0            # the release the harness's default image names point at
+  RELEASE: v1.3.0            # the release the harness's default image names point at
   # The published r8-tests tag that main pushes test against (r8-tests has its
   # own workflow, and RELEASE's r8-tests exists only once the git tag is
-  # pushed). A tag run always uses its own tag. Same hidden tests as v1.2.0.
+  # pushed). A tag run always uses its own tag. Same hidden tests as v1.3.0.
   TESTS_RELEASE: v1.0.1
   SOURCE_LABEL: org.opencontainers.image.source=https://github.com/${{ github.repository }}
 

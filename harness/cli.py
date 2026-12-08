@@ -10,7 +10,7 @@ path, next to the Docker socket:
 
     docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \\
       -v /srv/r8:/srv/r8 -e R8_HOME=/srv/r8 -e R8_TESTS_KEY \\
-      ghcr.io/abralock/r8-runner:v1.2.0 run --model litellm/claude-opus-5-5 --variant high
+      ghcr.io/abralock/r8-runner:v1.3.0 run --model litellm/claude-opus-5-5 --variant high
 
 `run` = the doctor's checks, the lock (one run per R8_HOME), the attempts,
 their scores, and R8_HOME/LEADERBOARD.md rewritten.
@@ -181,6 +181,9 @@ def doctor(home: Path, model_id: str | None = None, variant: str | None = None) 
         if label == "none":
             d.ok("sandbox Java reference", "source only (no JVM, Maven or jars; the agent reads "
                  "the original but cannot run it; leaderboard rows are marked †)")
+        elif label == "modern":
+            d.ok("sandbox Java reference", "runnable, modernised (r8-sandbox-java: the original on "
+                 "Java 21 / Spring 7 / Jetty 12 via r8-reference-app; as slide 65)")
         elif label == "patched":
             d.ok("sandbox Java reference", "runnable, patched libraries (r8-sandbox-java: Java 8 "
                  "+ Maven, every library at its newest Java 8 version; as slide 65)")

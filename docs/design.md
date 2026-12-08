@@ -377,3 +377,14 @@ This is unfixed; the README tells owners not to set the switch.
 - r8-postgres release tags carry the release (`17-alpine-v1.2.0`), so no
   release tag ever moves; `17-alpine` stays the v1.1.0 image.
 - Same benchmark: same hidden tests, same source-only sandbox (†).
+
+## Addendum, v1.3.0 (2026-12-08): modernised runnable original
+
+- v1.2.0's `r8-sandbox-java` (the original on Java 8 with patched libraries,
+  13 accepted exceptions) was blocked by a corporate scanner (8 critical CVEs
+  fixed only in Spring 7 / Spring Security 7 / Jetty 12).
+- v1.3.0's `r8-sandbox-java` runs a modernised copy of shogun-core and the
+  reference app (Java 21, Spring 7.0.11, Security 7.0.9, Hibernate 7.2,
+  Jetty 12.1; images/sandbox-java/modern) via `r8-reference-app`, label
+  `r8.java.reference=modern`, with no exceptions. It passes all 490 hidden
+  tests. The agent reads and ports the original source, unchanged.

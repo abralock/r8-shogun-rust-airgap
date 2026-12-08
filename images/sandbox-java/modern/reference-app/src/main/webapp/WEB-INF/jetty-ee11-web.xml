@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<!DOCTYPE Configure PUBLIC "-//Jetty//Configure//EN" "https://jetty.org/configure_10_0.dtd">
+<!-- r8 modernisation: let ambiguous URIs (e.g. "//") reach the filters, as Jetty 9.4 did -->
+<Configure class="org.eclipse.jetty.ee11.webapp.WebAppContext">
+    <Get name="servletHandler">
+        <Set name="decodeAmbiguousURIs">true</Set>
+    </Get>
+</Configure>
