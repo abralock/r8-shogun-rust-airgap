@@ -17,7 +17,7 @@
 set -u
 IMAGE="${1:?usage: $0 IMAGE}"
 here=$(cd "$(dirname "$0")" && pwd)
-DOCKER_VERSION=28.5.2
+DOCKER_VERSION=29.10.1
 failures=0
 pass() { echo "ok   $1"; }
 fail() { echo "FAIL $1"; [ -n "${2:-}" ] && printf '%s\n' "$2" | tail -n 30 | sed 's/^/     /'
