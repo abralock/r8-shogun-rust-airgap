@@ -114,7 +114,7 @@ fixtures in a public image (chosen)**.
 | `r8-tests` | python:3.12-slim + psycopg; hidden tests as **one ASCII-armored age-encrypted file**; entrypoint decrypts into tmpfs with a key from the environment, runs `runner.py` | the scorer: checks 5–9 |
 | `r8-egress` | tinyproxy whose allowlist is the LiteLLM host only, set at run time | the harness, the sandbox's only way out |
 | `r8-runner` | Python harness (agentic.py adapted, scorer, leaderboard) + docker CLI | the person on the VM |
-| `r8-postgres` | a re-tag of `postgres:17-alpine`, so every pull comes from one registry | the scorer |
+| `r8-postgres` | `postgres:17-alpine` with Alpine's security fixes and `su-exec` instead of `gosu` (v1.2.0+; a plain re-tag up to v1.1.0), so every pull comes from one registry | the scorer |
 
 The images are kept separate so that a scanner block on one (most likely
 `r8-tests`) leaves the rest usable and is easy to spot.
@@ -366,3 +366,14 @@ Correction to the mirror section above: with `R8_CARGO_MIRROR` the scorer's
 `cargo fetch` runs in the port's directory with a route out and honours a
 model-written `.cargo/config.toml`, so model-controlled code can run there.
 This is unfixed; the README tells owners not to set the switch.
+
+## Addendum, v1.2.0 (2026-12-08): vulnerability gate and hardened images
+
+- Every image is scanned (Trivy) before it is pushed; a HIGH or CRITICAL
+  finding with a fix available fails the build. A weekly job re-scans the
+  released images. See docs/vulnerability-policy.md.
+- Hardened: OS security updates in every image; egress on Alpine 3.24;
+  runner's docker CLI 29.10.1; r8-postgres built (su-exec instead of gosu).
+- r8-postgres release tags carry the release (`17-alpine-v1.2.0`), so no
+  release tag ever moves; `17-alpine` stays the v1.1.0 image.
+- Same benchmark: same hidden tests, same source-only sandbox (†).

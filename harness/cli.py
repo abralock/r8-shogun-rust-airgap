@@ -10,7 +10,7 @@ path, next to the Docker socket:
 
     docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \\
       -v /srv/r8:/srv/r8 -e R8_HOME=/srv/r8 -e R8_TESTS_KEY \\
-      ghcr.io/abralock/r8-runner:v1.1.0 run --model litellm/claude-opus-5-5 --variant high
+      ghcr.io/abralock/r8-runner:v1.2.0 run --model litellm/claude-opus-5-5 --variant high
 
 `run` = the doctor's checks, the lock (one run per R8_HOME), the attempts,
 their scores, and R8_HOME/LEADERBOARD.md rewritten.

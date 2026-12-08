@@ -16,7 +16,7 @@ permissions:
   contents: read
 env:
   REG: ghcr.io/abralock
-  RELEASE: v1.1.0
+  RELEASE: v1.2.0
 jobs:
   scan:
     runs-on: ubuntu-latest
@@ -30,7 +30,7 @@ jobs:
       - name: Pull the released image (no login, as the VM does)
         run: |
           tag="${{ inputs.tag }}"; tag="${tag:-$RELEASE}"
-          [ "${{ matrix.image }}" = r8-postgres ] && [ -z "${{ inputs.tag }}" ] && tag=17-alpine
+          [ "${{ matrix.image }}" = r8-postgres ] && [ -z "${{ inputs.tag }}" ] && tag=17-alpine-$RELEASE
           echo "REF=$REG/${{ matrix.image }}:$tag" >> "$GITHUB_ENV"
           docker pull --platform linux/amd64 "$REG/${{ matrix.image }}:$tag"
       - name: Vulnerability gate (no fixable HIGH/CRITICAL)

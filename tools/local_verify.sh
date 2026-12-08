@@ -30,7 +30,7 @@
 #   R8_SMOKE_BUDGET      USD cap on upstream spend, default 5 (at most 5)
 #   R8_SMOKE_DRY=1       smoke: print the generated LiteLLM config and stop
 #                        (no Docker, no key file, no upstream call)
-#   R8_RELEASE           image tag for smoke, default v1.1.0
+#   R8_RELEASE           image tag for smoke, default v1.2.0
 #   R8_LITELLM_IMAGE     default ghcr.io/berriai/litellm:v1.110.3
 #   R8_LITELLM_PORT      host port for LiteLLM (127.0.0.1 only), default 4000
 #   PYTHON               default python3
@@ -69,7 +69,7 @@ R8_SMOKE_UPSTREAM=${R8_SMOKE_UPSTREAM:-openrouter/qwen/qwen3.8-flash}
 R8_SMOKE_COST=${R8_SMOKE_COST:-'{"input": 0.15, "output": 0.47, "cache": {"read": 0.016, "write": 0.15}}'}
 R8_SMOKE_TIME_LIMIT=${R8_SMOKE_TIME_LIMIT:-1200}
 R8_SMOKE_BUDGET=${R8_SMOKE_BUDGET:-5}
-R8_RELEASE=${R8_RELEASE:-v1.1.0}
+R8_RELEASE=${R8_RELEASE:-v1.2.0}
 R8_LITELLM_IMAGE=${R8_LITELLM_IMAGE:-ghcr.io/berriai/litellm:v1.110.3}
 PYTHON=${PYTHON:-python3}
 REG=ghcr.io/abralock
@@ -223,7 +223,7 @@ open(f"{out_dir}/config.yaml", "w", encoding="utf-8").write("\n".join(cfg) + "\n
 
   say "pulling the published $R8_RELEASE images (linux/amd64)"
   for i in r8-runner:$R8_RELEASE r8-sandbox:$R8_RELEASE r8-egress:$R8_RELEASE \
-           r8-scorer-rust:$R8_RELEASE r8-tests:$R8_RELEASE r8-postgres:17-alpine; do
+           r8-scorer-rust:$R8_RELEASE r8-tests:$R8_RELEASE r8-postgres:17-alpine-$R8_RELEASE; do
     docker pull -q --platform linux/amd64 "$REG/$i"
   done
   docker pull -q "$R8_LITELLM_IMAGE"

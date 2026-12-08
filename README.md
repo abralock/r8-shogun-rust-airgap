@@ -35,9 +35,14 @@ on native amd64, tests it, and only then pushes it
 ([.github/workflows/images.yml](.github/workflows/images.yml); r8-tests:
 [tests-image.yml](.github/workflows/tests-image.yml)).
 
-- **`v1.1.0`** (r8-postgres: `17-alpine`) is the release. It is published
-  only when the git tag `v1.1.0` is pushed, so its digests do not change
+- **`v1.2.0`** (r8-postgres: `17-alpine-v1.2.0`) is the release. It is published
+  only when the git tag `v1.2.0` is pushed, so its digests do not change
   afterwards. If your scanner approves images by digest, approve these.
+- **What changed in v1.2.0: every image passes a vulnerability gate.** Same
+  benchmark and same hidden tests as v1.1.0, but each image is scanned before
+  it is published and rebuilt with current security fixes (see
+  [Vulnerability gate](#vulnerability-gate)). r8-postgres now has a
+  release-specific tag, `17-alpine-v1.2.0`; `17-alpine` stays the v1.1.0 one.
 - **What changed in v1.1.0: the sandbox is source-only.** It still has the
   original shogun-core Java source and the reference app's source for the
   agent to read, but no Java runtime, no Maven and no jar files. Up to v1.0.1
@@ -46,19 +51,19 @@ on native amd64, tests it, and only then pushes it
   2017-era jars (log4j 1.2, jackson-databind 2.9, commons-collections 3.2.1,
   h2 1.4, …) are what corporate image scanners reject. See
   [Source-only sandbox](#source-only-sandbox-v110).
-- `v1.0.1` and `v1.0.0` stay published. Use `v1.1.0`.
+- `v1.1.0`, `v1.0.1` and `v1.0.0` stay published. Use `v1.2.0`.
 - **`sha-<7-char commit>`** and **`main`** come from every push to main. They
   are for testing, not for the VM.
 
 | Image | What is in it | Who runs it |
 |---|---|---|
-| `ghcr.io/abralock/r8-runner:v1.1.0` | The `r8` command: Python harness, scorer, leaderboard, the example `opencode.json`, and the docker CLI | You |
-| `ghcr.io/abralock/r8-sandbox:v1.1.0` | Where the agent works. opencode 2.2.5, Rust 1.100.0 with an offline crate registry, the shogun-core source, PostgreSQL 17, and `AGENTS.md` | The runner, one container per attempt |
-| `ghcr.io/abralock/r8-egress:v1.1.0` | A small allowlist proxy. It is the sandbox's only way out, and only to the LiteLLM host | The runner, one per attempt |
-| `ghcr.io/abralock/r8-scorer-rust:v1.1.0` | Rust 1.100.0 and the same offline crate registry. No JVM, so the "really Rust" check means something | The scorer (checks 1–4) |
-| `ghcr.io/abralock/r8-tests:v1.1.0` | The hidden tests, as one age-encrypted file, and their runner. They are decrypted in memory, with your key, at run time | The scorer (checks 5–9) |
-| `ghcr.io/abralock/r8-postgres:17-alpine` | `postgres:17-alpine` (amd64) with Alpine's security fixes and `su-exec` in place of `gosu` (built from [images/postgres](images/postgres/Dockerfile) on `main`; v1.1.0 is still a plain re-tag) | The scorer |
-| `ghcr.io/abralock/r8-crates:v1.1.0` | The offline crate registry, on its own. Only used to build the sandbox and scorer images; you do not need it on the VM | CI |
+| `ghcr.io/abralock/r8-runner:v1.2.0` | The `r8` command: Python harness, scorer, leaderboard, the example `opencode.json`, and the docker CLI | You |
+| `ghcr.io/abralock/r8-sandbox:v1.2.0` | Where the agent works. opencode 2.2.5, Rust 1.100.0 with an offline crate registry, the shogun-core source, PostgreSQL 17, and `AGENTS.md` | The runner, one container per attempt |
+| `ghcr.io/abralock/r8-egress:v1.2.0` | A small allowlist proxy. It is the sandbox's only way out, and only to the LiteLLM host | The runner, one per attempt |
+| `ghcr.io/abralock/r8-scorer-rust:v1.2.0` | Rust 1.100.0 and the same offline crate registry. No JVM, so the "really Rust" check means something | The scorer (checks 1–4) |
+| `ghcr.io/abralock/r8-tests:v1.2.0` | The hidden tests, as one age-encrypted file, and their runner. They are decrypted in memory, with your key, at run time | The scorer (checks 5–9) |
+| `ghcr.io/abralock/r8-postgres:17-alpine-v1.2.0` | `postgres:17-alpine` (amd64) with Alpine's security fixes and `su-exec` in place of `gosu` (built from [images/postgres](images/postgres/Dockerfile)) | The scorer |
+| `ghcr.io/abralock/r8-crates:v1.2.0` | The offline crate registry, on its own. Only used to build the sandbox and scorer images; you do not need it on the VM | CI |
 
 The images are kept separate on purpose. If a scanner blocks one of them
 (most likely `r8-tests`, because it holds an encrypted blob), the rest still
@@ -82,8 +87,8 @@ and the hidden-test key file, which you carry in yourself (see
 **1. Pull the images.** This is the only step that needs a registry.
 
 ```sh
-for i in r8-runner:v1.1.0 r8-sandbox:v1.1.0 r8-egress:v1.1.0 r8-scorer-rust:v1.1.0 \
-         r8-tests:v1.1.0 r8-postgres:17-alpine; do
+for i in r8-runner:v1.2.0 r8-sandbox:v1.2.0 r8-egress:v1.2.0 r8-scorer-rust:v1.2.0 \
+         r8-tests:v1.2.0 r8-postgres:17-alpine-v1.2.0; do
   docker pull --platform linux/amd64 ghcr.io/abralock/$i
 done
 ```
@@ -100,7 +105,7 @@ example in this repo ([config/opencode.json](config/opencode.json)), or copy
 it out of the runner image:
 
 ```sh
-docker run --rm --entrypoint cat ghcr.io/abralock/r8-runner:v1.1.0 /opt/r8/opencode.json > /srv/r8/opencode.json
+docker run --rm --entrypoint cat ghcr.io/abralock/r8-runner:v1.2.0 /opt/r8/opencode.json > /srv/r8/opencode.json
 chmod 600 /srv/r8/opencode.json
 ```
 
@@ -132,7 +137,7 @@ export R8_TESTS_KEY="$(cat /srv/r8/tests.key)"
 docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
   -v /srv/r8:/srv/r8 -e R8_HOME=/srv/r8 \
   -e R8_TESTS_KEY \
-  ghcr.io/abralock/r8-runner:v1.1.0 doctor
+  ghcr.io/abralock/r8-runner:v1.2.0 doctor
 ```
 
 `-e R8_TESTS_KEY` with no `=` passes the variable by name from your shell, so
@@ -155,7 +160,7 @@ docker run -d --name r8-opus-high \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v /srv/r8:/srv/r8 -e R8_HOME=/srv/r8 \
   -e R8_TESTS_KEY \
-  ghcr.io/abralock/r8-runner:v1.1.0 run --model litellm/claude-opus-5-5 --variant high
+  ghcr.io/abralock/r8-runner:v1.2.0 run --model litellm/claude-opus-5-5 --variant high
 docker logs -f r8-opus-high          # Ctrl-C stops following, not the run
 ```
 
@@ -185,7 +190,7 @@ docker run --rm --name r8-smoke \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v /srv/r8-smoke:/srv/r8-smoke -e R8_HOME=/srv/r8-smoke \
   -e R8_TESTS_KEY \
-  ghcr.io/abralock/r8-runner:v1.1.0 run --model litellm/claude-opus-5-5 --variant high --time-limit 1200
+  ghcr.io/abralock/r8-runner:v1.2.0 run --model litellm/claude-opus-5-5 --variant high --time-limit 1200
 ```
 
 Only one run at a time can use a given `R8_HOME`. A second one stops with
@@ -215,7 +220,7 @@ read, move and delete it without `sudo`.
 
 The agent gets the original Java code to read, in `/work/reference/`, but
 nothing that can run it: there is no `java`, no `mvn` and no `.jar`, `.war`
-or `.class` file anywhere in `r8-sandbox:v1.1.0` (the image test checks
+or `.class` file anywhere in `r8-sandbox` v1.1.0 or later (the image test checks
 this). The image carries the label `r8.java.reference=none`, and the runner
 reads it:
 
@@ -374,7 +379,7 @@ These are the rules from slide 65's speaker notes:
 
 **† after a model name:** the attempt ran in the source-only sandbox (see
 [Source-only sandbox](#source-only-sandbox-v110)). All attempts with
-`r8-sandbox:v1.1.0` carry it.
+`r8-sandbox` v1.1.0 or later carry it.
 
 **Non-standard runs.** Only attempts run by slide 65's rules (the 8-hour cap
 and no Nexus mirror) are ranked. Every other scored attempt, a test run with a
@@ -435,14 +440,14 @@ export R8_TESTS_KEY="$(cat /srv/r8/tests.key)"
 docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
   -v /srv/r8:/srv/r8 -e R8_HOME=/srv/r8 \
   -e R8_TESTS_KEY \
-  ghcr.io/abralock/r8-runner:v1.1.0 \
+  ghcr.io/abralock/r8-runner:v1.2.0 \
   score /srv/r8/runs/claude-opus-5-5/<run_id>/claude-opus-5-5.r8_shogun_rust.<run_id>.json
 ```
 
 Use it when scoring was interrupted (the record says
 `infra: scoring: … (r8 score rescores it)`). A rescored record then joins
 the ranking. To rewrite `LEADERBOARD.md` without scoring anything, use
-`… r8-runner:v1.1.0 leaderboard`.
+`… r8-runner:v1.2.0 leaderboard`.
 
 ## Stopping a run safely
 
@@ -585,7 +590,7 @@ or the baked `/opt/r8/opencode.json` when yours is missing)
 | `ok   R8_HOME same path on the host: /srv/r8` | Fine. |
 | `FAIL R8_HOME same path on the host: R8_HOME must be mounted at the same path on the host (-v /srv/r8:/srv/r8)` | The runner sees a different directory than the host. Mount it at the identical path: `-v /srv/r8:/srv/r8 -e R8_HOME=/srv/r8`. |
 | `FAIL R8_HOME same path on the host: R8_HOME is not writable: <error>` | Make the directory writable (`sudo chown "$USER" /srv/r8`), and check that the mount is not read-only. |
-| `skip R8_HOME same path on the host: needs ghcr.io/abralock/r8-postgres:17-alpine` | The check uses that image. Fix its image line first. |
+| `skip R8_HOME same path on the host: needs ghcr.io/abralock/r8-postgres:17-alpine-v1.2.0` | The check uses that image. Fix its image line first. |
 
 **The hidden-test key**
 
@@ -596,7 +601,7 @@ or the baked `/opt/r8/opencode.json` when yours is missing)
 | `FAIL R8_TESTS_KEY decrypts the hidden tests: R8_TESTS_KEY does not decrypt the hidden tests (wrong key)` | The file holds a different key. Bring the right key file. |
 | `FAIL R8_TESTS_KEY decrypts the hidden tests: R8_TESTS_KEY did not reach the r8-tests container` | Rare. Check that the value is not empty and has no stray quoting. |
 | `FAIL R8_TESTS_KEY decrypts the hidden tests: r8-tests --list exited <code> and printed '<text>', expected 490` | The `r8-tests` image did not run properly. Re-pull it and read the printed text. |
-| `skip R8_TESTS_KEY decrypts the hidden tests: needs ghcr.io/abralock/r8-tests:v1.1.0` | Fix the `r8-tests` image line first. |
+| `skip R8_TESTS_KEY decrypts the hidden tests: needs ghcr.io/abralock/r8-tests:v1.2.0` | Fix the `r8-tests` image line first. |
 
 **During a run**
 

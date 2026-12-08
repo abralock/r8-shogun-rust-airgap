@@ -79,11 +79,11 @@ RUNNABLE, SOURCE_ONLY = "runnable", "source-only"
 AGENT_USER = "agent"                     # the sandbox user opencode runs as
 MIRROR_ENVS = ("R8_CARGO_MIRROR", "R8_MAVEN_MIRROR")
 IMAGES = {                               # kind -> (override env, published image)
-    "sandbox": ("R8_SANDBOX_IMAGE", "ghcr.io/abralock/r8-sandbox:v1.1.0"),
-    "egress": ("R8_EGRESS_IMAGE", "ghcr.io/abralock/r8-egress:v1.1.0"),
-    "scorer-rust": ("R8_RUST_IMAGE", "ghcr.io/abralock/r8-scorer-rust:v1.1.0"),
-    "tests": ("R8_TEST_IMAGE", "ghcr.io/abralock/r8-tests:v1.1.0"),
-    "postgres": ("R8_PG_IMAGE", "ghcr.io/abralock/r8-postgres:17-alpine"),
+    "sandbox": ("R8_SANDBOX_IMAGE", "ghcr.io/abralock/r8-sandbox:v1.2.0"),
+    "egress": ("R8_EGRESS_IMAGE", "ghcr.io/abralock/r8-egress:v1.2.0"),
+    "scorer-rust": ("R8_RUST_IMAGE", "ghcr.io/abralock/r8-scorer-rust:v1.2.0"),
+    "tests": ("R8_TEST_IMAGE", "ghcr.io/abralock/r8-tests:v1.2.0"),
+    "postgres": ("R8_PG_IMAGE", "ghcr.io/abralock/r8-postgres:17-alpine-v1.2.0"),
 }
 
 
