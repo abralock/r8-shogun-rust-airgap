@@ -1,0 +1,39 @@
+# DRAFT, NOT YET APPROVED. Exceptions for r8-sandbox-java only (option A).
+# Every finding below is in Spring 5.3.39 / Spring Security 5.8.16 / Jetty 9.4.58,
+# the newest public releases that run on Java 8. The fixed versions need Spring 6+
+# (Java 17 and a rewrite of shogun-core) or Jetty 9.4.60+ (not on Maven Central).
+# Context for all: the original Java app runs only inside the sandbox, on
+# localhost, started by the agent for comparison; the sandbox has no inbound
+# network and its only way out is the LiteLLM proxy.
+# Usage was checked against the shogun-core source at d1881aa (359 Java files)
+# and the reference app. Accepted by: <name/team>   Review by: <date>
+
+# --- Feature not used by shogun-core or the reference app ---
+# spring-web: HttpInvokerServiceExporter deserialization. HttpInvoker is not used.
+CVE-2016-1000027
+# spring-webmvc: RCE via XsltView path. XsltView is not used.
+CVE-2026-47884
+# spring-webmvc: path traversal with RouterFunctions + FileSystemResource. Neither is used.
+CVE-2024-38816
+CVE-2024-38819
+# spring-webmvc: DoS when resolving static resources. No Spring resource handler is configured.
+CVE-2026-41842
+# spring-webmvc: XSS via JavaScript escaping. JavaScriptUtils/javaScriptEscape are not used (JSON API only).
+CVE-2026-41845
+# spring-ldap-core: auth bypass with empty password. LdapService exists but no LDAP
+# server/template is configured; logins are HTTP Basic against the database.
+CVE-2026-41720
+# jetty-security: Digest authentication bypass. Digest auth is not used (HTTP Basic only).
+CVE-2026-10050
+
+# --- Applies in principle; mitigated by isolation ---
+# spring-security-web: policy bypass / information disclosure via unwritten headers.
+CVE-2026-22732
+# spring-security-crypto: BCrypt does not enforce the 72-byte password limit (BCrypt is used).
+CVE-2025-22228
+# spring-core: annotation detection on generic type hierarchies (method security is used).
+CVE-2025-41249
+# spring-expression: DoS via crafted SpEL. Expressions are fixed in the app config, never user input.
+CVE-2026-41850
+# jetty-http: request smuggling via chunked extensions. Needs a proxy in front; there is none.
+CVE-2026-2332

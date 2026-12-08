@@ -57,6 +57,6 @@ def test_every_pushed_image_passes_the_vulnerability_gate_first():
             scan = job.find("tests/image/vuln_scan.sh")
             assert 0 <= scan < push, f"{name}: a job pushes without scanning first:\n{job[:200]}"
             checked += 1
-    assert checked == 6, checked  # postgres, scorer-rust, egress, sandbox, runner, tests
+    assert checked == 7, checked  # postgres, scorer-rust, egress, sandbox, sandbox-java, runner, tests
     assert (ROOT / ".trivyignore").is_file()
     assert (wf / "vuln-watch.yml").is_file()

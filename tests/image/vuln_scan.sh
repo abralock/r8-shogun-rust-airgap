@@ -10,8 +10,9 @@
 #   NAME.trivy.json   every finding, all severities (for the security team)
 #   NAME.summary.txt  counts by severity, split into fixable / no fix yet
 #   NAME.cdx.json     CycloneDX SBOM: every package in the image
-# Accepted exceptions go in .trivyignore at the repo root, one CVE id per line,
-# each with a comment saying why and until when.
+# Accepted exceptions go in .trivyignore at the repo root (every image) or in
+# .trivyignore.NAME (that image only), one CVE id per line, each with a comment
+# saying why, who accepted it and until when.
 set -euo pipefail
 IMAGE="${1:?usage: vuln_scan.sh IMAGE NAME [OUTDIR]}"
 NAME="${2:?usage: vuln_scan.sh IMAGE NAME [OUTDIR]}"
@@ -21,11 +22,18 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 TRIVY_IMG="${TRIVY_IMG:-aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36}"
 CACHE_VOL="${TRIVY_CACHE_VOL:-r8-trivy-cache}"
 
+[ -f "$ROOT/.trivyignore" ] || { echo "missing $ROOT/.trivyignore" >&2; exit 2; }
+IGNORE="$(mktemp)"; trap 'rm -f "$IGNORE"' EXIT
+cat "$ROOT/.trivyignore" > "$IGNORE"
+if [ -f "$ROOT/.trivyignore.$NAME" ]; then
+  echo "== exceptions for $NAME: $(grep -c '^CVE-' "$ROOT/.trivyignore.$NAME") CVE(s) from .trivyignore.$NAME"
+  cat "$ROOT/.trivyignore.$NAME" >> "$IGNORE"
+fi
+chmod 644 "$IGNORE"
 trivy() {
   docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$CACHE_VOL":/root/.cache \
-    -v "$OUT":/out -v "$ROOT/.trivyignore":/ignore:ro "$TRIVY_IMG" "$@"
+    -v "$OUT":/out -v "$IGNORE":/ignore:ro "$TRIVY_IMG" "$@"
 }
-[ -f "$ROOT/.trivyignore" ] || { echo "missing $ROOT/.trivyignore" >&2; exit 2; }
 
 echo "== vulnerability scan: $NAME ($IMAGE)"
 trivy image -q --scanners vuln --ignorefile /ignore --format json -o "/out/$NAME.trivy.json" "$IMAGE"

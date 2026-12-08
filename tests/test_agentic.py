@@ -585,7 +585,7 @@ def test_source_only_prompt_never_offers_to_run_the_original():
 
 
 @pytest.mark.parametrize("label,expected", [("none\n", "source-only"), ("", "runnable"),
-                                            ("<no value>", "runnable")])
+                                            ("<no value>", "runnable"), ("patched\n", "runnable")])
 def test_java_reference_from_the_image_label(monkeypatch, label, expected):
     seen = []
     monkeypatch.setattr(agentic, "_docker_out", lambda *a, **k: seen.append(a) or (0, label))
@@ -621,3 +621,10 @@ def test_source_only_attempt_drops_maven_mirror_and_is_recorded(r8_home, monkeyp
     assert "R8_ALLOW_HOSTS=litellm.corp" in run_egress
     rec = home / "runs" / "claude-opus-5-5" / RUN_ID / f"claude-opus-5-5.r8_shogun_rust.{RUN_ID}.json"
     assert json.loads(rec.read_text())["java_reference"] == "source-only"
+
+
+def test_java_reference_label_is_the_raw_label_or_empty(monkeypatch):
+    monkeypatch.setattr(agentic, "_docker_out", lambda *a, **k: (0, "patched\n"))
+    assert agentic.java_reference_label("img") == "patched"
+    monkeypatch.setattr(agentic, "_docker_out", lambda *a, **k: (1, "No such image"))
+    assert agentic.java_reference_label("img") == ""

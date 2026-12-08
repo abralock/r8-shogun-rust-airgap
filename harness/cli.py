@@ -177,9 +177,13 @@ def doctor(home: Path, model_id: str | None = None, variant: str | None = None) 
         return False
     present = _check_images(d)
     if "sandbox" in present:
-        if agentic.java_reference(agentic.image("sandbox")) == agentic.SOURCE_ONLY:
+        label = agentic.java_reference_label(agentic.image("sandbox"))
+        if label == "none":
             d.ok("sandbox Java reference", "source only (no JVM, Maven or jars; the agent reads "
                  "the original but cannot run it; leaderboard rows are marked †)")
+        elif label == "patched":
+            d.ok("sandbox Java reference", "runnable, patched libraries (r8-sandbox-java: Java 8 "
+                 "+ Maven, every library at its newest Java 8 version; as slide 65)")
         else:
             d.ok("sandbox Java reference", "runnable (Java 8 + Maven cache in the image)")
     if "postgres" in present:

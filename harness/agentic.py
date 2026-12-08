@@ -73,7 +73,8 @@ OPENCODE_VERSION_LABEL = "r8.opencode.version"
 # r8-sandbox v1.1.0+ is labelled r8.java.reference=none: the original Java
 # source is there, but no JVM, Maven or jars, so the original cannot be run
 # (the jars are what corporate image scanners reject). Unlabelled (v1.0.x)
-# sandboxes can run it.
+# sandboxes can run it, and so can r8-sandbox-java (label "patched": Java 8 and
+# Maven with every library at its newest Java 8 version, scanner-clean).
 JAVA_REFERENCE_LABEL = "r8.java.reference"
 RUNNABLE, SOURCE_ONLY = "runnable", "source-only"
 AGENT_USER = "agent"                     # the sandbox user opencode runs as
@@ -587,11 +588,17 @@ def write_key_file(control: Path, data: dict, ids: tuple[int, int]) -> Path:
     return key_file
 
 
-def java_reference(sandbox_image: str) -> str:
-    """SOURCE_ONLY when the sandbox image is labelled r8.java.reference=none."""
+def java_reference_label(sandbox_image: str) -> str:
+    """The sandbox's r8.java.reference label: "none" (source only, v1.1.0+),
+    "patched" (r8-sandbox-java: runnable, libraries patched), "" (v1.0.x)."""
     rc, out = _docker_out("image", "inspect", "--format",
                           f'{{{{index .Config.Labels "{JAVA_REFERENCE_LABEL}"}}}}', sandbox_image)
-    return SOURCE_ONLY if rc == 0 and out.strip() == "none" else RUNNABLE
+    return out.strip() if rc == 0 else ""
+
+
+def java_reference(sandbox_image: str) -> str:
+    """SOURCE_ONLY when the sandbox image is labelled r8.java.reference=none."""
+    return SOURCE_ONLY if java_reference_label(sandbox_image) == "none" else RUNNABLE
 
 
 def agent_version() -> str | None:

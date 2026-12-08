@@ -2,7 +2,9 @@
 # ghcr.io only after its test passed (build -> test -> push). r8-tests has its
 # own workflow (tests-image.yml). Later images build against the r8-crates image
 # pushed earlier in the same run (its sha-<7> tag), never a stale published tag.
-# The last job pulls all seven images with no login, as the corporate VM will.
+# The last job pulls all eight images with no login, as the corporate VM will.
+# r8-sandbox-java (option A) is built on this run's r8-sandbox and adds a
+# runnable, library-patched Java 8 original (images/sandbox-java/Dockerfile).
 #
 # Vulnerability gate: every image the VM pulls is scanned before it is pushed
 # (tests/image/vuln_scan.sh). A HIGH or CRITICAL finding that already has a fix
@@ -238,6 +240,43 @@ jobs:
             docker tag r8-sandbox:ci "$REG/r8-sandbox:$t" && docker push "$REG/r8-sandbox:$t"
           done
 
+  sandbox-java:
+    needs: sandbox
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: tools/ci_tags.sh
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build r8-sandbox-java (option A, on this run's r8-sandbox)
+        run: |
+          docker build --platform linux/amd64 --label "$SOURCE_LABEL" -f images/sandbox-java/Dockerfile \
+            --build-arg SANDBOX_IMAGE="$REG/r8-sandbox:sha-$SHORT" -t r8-sandbox-java:ci .
+          test "$(docker image inspect -f '{{.Architecture}}' r8-sandbox-java:ci)" = amd64
+      - name: Test - the original runs offline with the prompt's command
+        run: tests/image/sandbox_java.sh r8-sandbox-java:ci
+      - name: Test - vulnerability gate (no fixable HIGH/CRITICAL)
+        run: tests/image/vuln_scan.sh r8-sandbox-java:ci r8-sandbox-java
+      - name: Upload the scan report and SBOM
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: scan-r8-sandbox-java
+          path: scan-reports/
+          if-no-files-found: ignore
+      - name: Push r8-sandbox-java
+        run: |
+          for t in $TAGS; do
+            docker tag r8-sandbox-java:ci "$REG/r8-sandbox-java:$t" && docker push "$REG/r8-sandbox-java:$t"
+          done
+
   runner:
     needs: [scorer, egress, sandbox, postgres]
     runs-on: ubuntu-latest
@@ -282,11 +321,11 @@ jobs:
           done
 
   anon-pull:
-    needs: runner
+    needs: [runner, sandbox-java]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: tools/ci_tags.sh
-      - name: Pull all seven images with no login (linux/amd64), at the tags this run published
+      - name: Pull all eight images with no login (linux/amd64), at the tags this run published
         run: tests/image/anon_pull.sh "$RUN_TAG" "$PG_TAG" "$TESTS_TAG"
