@@ -31,7 +31,7 @@ shogun-core itself is unchanged; its jar (and GeoTools, which is not on Maven
 Central) come from the original cache. **The patched app passes all 490 hidden
 tests** recorded from the original, so the benchmark is unchanged.
 
-## What is left: 13 findings that need a signed-off exception
+## What is left: 13 accepted exceptions
 
 Everything else was patched, including the build tools' own libraries (MINA,
 Guava, commons-io and plexus-utils are pinned in the plugin sections of the pom,
@@ -40,9 +40,10 @@ Spring Security 5.8.16 and Jetty 9.4.58, the newest public releases that run on
 Java 8: the fixes need Spring 6+ (Java 17 and a rewrite of shogun-core) or
 Jetty 9.4.60+ (not on Maven Central).
 
-The vulnerability gate blocks the image until these are accepted. The draft is
-[.trivyignore.r8-sandbox-java](../.trivyignore.r8-sandbox-java). It applies to
-this image only, and each line is assessed against the shogun-core source
+They were accepted by the repository owner on 2026-12-08 (review by
+2027-03-08) in [.trivyignore.r8-sandbox-java](../.trivyignore.r8-sandbox-java),
+so the gate passes. They apply to this image only; every other image still has
+no exceptions. Each line is assessed against the shogun-core source
 (359 Java files) and the reference app:
 
 | | CVEs | Why |
@@ -53,9 +54,9 @@ this image only, and each line is assessed against the shogun-core source
 ## Use it
 
 ```bash
-docker pull ghcr.io/abralock/r8-sandbox-java:<tag>
-docker run ... -e R8_SANDBOX_IMAGE=ghcr.io/abralock/r8-sandbox-java:<tag> \
-  ghcr.io/abralock/r8-runner:<tag> run --model ... --variant ...
+docker pull ghcr.io/abralock/r8-sandbox-java:v1.2.0
+docker run ... -e R8_SANDBOX_IMAGE=ghcr.io/abralock/r8-sandbox-java:v1.2.0 \
+  ghcr.io/abralock/r8-runner:v1.2.0 run --model ... --variant ...
 ```
 
 Keep its runs in their own `R8_HOME` if you want to compare them with the

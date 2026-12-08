@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [r8-runner, r8-sandbox, r8-egress, r8-scorer-rust, r8-tests, r8-postgres]
+        image: [r8-runner, r8-sandbox, r8-sandbox-java, r8-egress, r8-scorer-rust, r8-tests, r8-postgres]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Pull the released image (no login, as the VM does)

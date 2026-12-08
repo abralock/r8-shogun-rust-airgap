@@ -13,7 +13,7 @@
 # Build from the repo root (linux/amd64), on top of a sandbox image:
 #   docker build --platform linux/amd64 -f images/sandbox-java/Dockerfile \
 #     --build-arg SANDBOX_IMAGE=r8-sandbox:local -t r8-sandbox-java:local .
-ARG SANDBOX_IMAGE=ghcr.io/abralock/r8-sandbox:v1.1.0
+ARG SANDBOX_IMAGE=ghcr.io/abralock/r8-sandbox:v1.2.0
 FROM eclipse-temurin:8-jdk-noble AS java8
 
 FROM java8 AS m2

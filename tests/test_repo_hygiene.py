@@ -60,3 +60,17 @@ def test_every_pushed_image_passes_the_vulnerability_gate_first():
     assert checked == 7, checked  # postgres, scorer-rust, egress, sandbox, sandbox-java, runner, tests
     assert (ROOT / ".trivyignore").is_file()
     assert (wf / "vuln-watch.yml").is_file()
+
+
+def test_exception_files_are_accepted_and_dated():
+    """Every .trivyignore* entry is a CVE id; per-image files name who accepted them and a review date."""
+    files = sorted(ROOT.glob(".trivyignore*"))
+    assert ROOT / ".trivyignore" in files
+    for f in files:
+        lines = [l.strip() for l in f.read_text().splitlines()]
+        entries = [l for l in lines if l and not l.startswith("#")]
+        assert all(re.fullmatch(r"CVE-\d{4}-\d{4,}", e) for e in entries), (f.name, entries)
+        if entries:
+            text = f.read_text()
+            assert re.search(r"Accepted by: [^<\s]", text) and re.search(r"Review by: \d{4}-\d{2}-\d{2}", text), f.name
+            assert "DRAFT" not in text, f.name

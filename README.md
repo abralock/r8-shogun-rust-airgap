@@ -43,6 +43,9 @@ on native amd64, tests it, and only then pushes it
   it is published and rebuilt with current security fixes (see
   [Vulnerability gate](#vulnerability-gate)). r8-postgres now has a
   release-specific tag, `17-alpine-v1.2.0`; `17-alpine` stays the v1.1.0 one.
+  New, optional: `r8-sandbox-java`, a sandbox in which the agent can run the
+  original Java app as on slide 65 (patched libraries; it passes all 490
+  hidden tests). See [docs/sandbox-java.md](docs/sandbox-java.md).
 - **What changed in v1.1.0: the sandbox is source-only.** It still has the
   original shogun-core Java source and the reference app's source for the
   agent to read, but no Java runtime, no Maven and no jar files. Up to v1.0.1
@@ -63,6 +66,7 @@ on native amd64, tests it, and only then pushes it
 | `ghcr.io/abralock/r8-scorer-rust:v1.2.0` | Rust 1.100.0 and the same offline crate registry. No JVM, so the "really Rust" check means something | The scorer (checks 1–4) |
 | `ghcr.io/abralock/r8-tests:v1.2.0` | The hidden tests, as one age-encrypted file, and their runner. They are decrypted in memory, with your key, at run time | The scorer (checks 5–9) |
 | `ghcr.io/abralock/r8-postgres:17-alpine-v1.2.0` | `postgres:17-alpine` (amd64) with Alpine's security fixes and `su-exec` in place of `gosu` (built from [images/postgres](images/postgres/Dockerfile)) | The scorer |
+| `ghcr.io/abralock/r8-sandbox-java:v1.2.0` | **Optional.** The sandbox plus a runnable original: Java 8 and Maven with patched libraries (13 accepted exceptions). Select it with `-e R8_SANDBOX_IMAGE=ghcr.io/abralock/r8-sandbox-java:v1.2.0`; rows then carry no †. See [docs/sandbox-java.md](docs/sandbox-java.md) | The runner, instead of r8-sandbox |
 | `ghcr.io/abralock/r8-crates:v1.2.0` | The offline crate registry, on its own. Only used to build the sandbox and scorer images; you do not need it on the VM | CI |
 
 The images are kept separate on purpose. If a scanner blocks one of them
