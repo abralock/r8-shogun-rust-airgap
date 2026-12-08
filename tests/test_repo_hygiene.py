@@ -42,3 +42,21 @@ def test_gitignore_guards():
     gi = (ROOT / ".gitignore").read_text()
     for entry in ("fixtures/plain/", ".env", "runs/", "*.key", "work/"):
         assert entry in gi
+
+
+def test_every_pushed_image_passes_the_vulnerability_gate_first():
+    """Each workflow step that pushes an image the VM pulls comes after a vuln_scan.sh step in the same job."""
+    wf = ROOT / ".github" / "workflows"
+    checked = 0
+    for name in ("images.yml", "tests-image.yml"):
+        jobs = re.split(r"\n  (?=[a-z][a-z-]*:\n)", (wf / name).read_text())
+        for job in jobs:
+            push = job.find("docker push")
+            if push < 0 or job.startswith("crates:"):
+                continue  # r8-crates is build-only, never on the VM
+            scan = job.find("tests/image/vuln_scan.sh")
+            assert 0 <= scan < push, f"{name}: a job pushes without scanning first:\n{job[:200]}"
+            checked += 1
+    assert checked == 6, checked  # postgres, scorer-rust, egress, sandbox, runner, tests
+    assert (ROOT / ".trivyignore").is_file()
+    assert (wf / "vuln-watch.yml").is_file()

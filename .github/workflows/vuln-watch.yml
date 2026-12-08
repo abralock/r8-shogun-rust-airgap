@@ -1,0 +1,44 @@
+# Weekly re-scan of the published release images. New CVEs are found every week
+# in packages that passed the gate on release day; this job turns red (and
+# GitHub emails the repo owner) as soon as a released image has a HIGH or
+# CRITICAL finding with a fix available, which means: rebuild and cut a new
+# release. Reports and SBOMs are uploaded as workflow artifacts.
+name: vuln-watch
+on:
+  schedule:
+    - cron: "17 2 * * 1"   # Mondays 02:17 UTC
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Image tag to scan (default: the current release)"
+        required: false
+permissions:
+  contents: read
+env:
+  REG: ghcr.io/abralock
+  RELEASE: v1.1.0
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [r8-runner, r8-sandbox, r8-egress, r8-scorer-rust, r8-tests, r8-postgres]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Pull the released image (no login, as the VM does)
+        run: |
+          tag="${{ inputs.tag }}"; tag="${tag:-$RELEASE}"
+          [ "${{ matrix.image }}" = r8-postgres ] && [ -z "${{ inputs.tag }}" ] && tag=17-alpine
+          echo "REF=$REG/${{ matrix.image }}:$tag" >> "$GITHUB_ENV"
+          docker pull --platform linux/amd64 "$REG/${{ matrix.image }}:$tag"
+      - name: Vulnerability gate (no fixable HIGH/CRITICAL)
+        run: tests/image/vuln_scan.sh "$REF" "${{ matrix.image }}"
+      - name: Upload the scan report and SBOM
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: watch-${{ matrix.image }}
+          path: scan-reports/
+          if-no-files-found: ignore

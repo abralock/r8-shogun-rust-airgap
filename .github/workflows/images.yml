@@ -4,6 +4,11 @@
 # pushed earlier in the same run (its sha-<7> tag), never a stale published tag.
 # The last job pulls all seven images with no login, as the corporate VM will.
 #
+# Vulnerability gate: every image the VM pulls is scanned before it is pushed
+# (tests/image/vuln_scan.sh). A HIGH or CRITICAL finding that already has a fix
+# fails the job, so nothing fixable reaches ghcr.io or Harbor. Each job uploads
+# its report and SBOM as a workflow artifact (docs/vulnerability-policy.md).
+#
 # Tags (tools/ci_tags.sh): a push to main publishes sha-<7> and main only. The
 # release tag (v1.1.0; r8-postgres: 17-alpine) is published only when the git
 # tag is pushed, so a release digest never changes once a scanner approved it.
@@ -83,12 +88,10 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: tools/ci_tags.sh
-      - name: Pull postgres:17-alpine for linux/amd64
+      - name: Build r8-postgres (postgres:17-alpine + security fixes, gosu -> su-exec)
         run: |
-          docker pull --platform linux/amd64 postgres:17-alpine
-          test "$(docker image inspect -f '{{.Os}}/{{.Architecture}}' postgres:17-alpine)" = linux/amd64
-          docker buildx imagetools inspect postgres:17-alpine | grep -B1 -A1 'linux/amd64$' || true
-          docker tag postgres:17-alpine r8-postgres:ci
+          docker build --pull --platform linux/amd64 --label "$SOURCE_LABEL" -t r8-postgres:ci images/postgres
+          test "$(docker image inspect -f '{{.Os}}/{{.Architecture}}' r8-postgres:ci)" = linux/amd64
       - name: Test - PostgreSQL 17 starts and answers (as the scorer runs it)
         run: |
           docker run -d --name pg -e POSTGRES_USER=ai -e POSTGRES_PASSWORD=ai -e POSTGRES_DB=aidb r8-postgres:ci
@@ -103,7 +106,16 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Push r8-postgres (a re-tag)
+      - name: Test - vulnerability gate (no fixable HIGH/CRITICAL)
+        run: tests/image/vuln_scan.sh r8-postgres:ci r8-postgres
+      - name: Upload the scan report and SBOM
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: scan-r8-postgres
+          path: scan-reports/
+          if-no-files-found: ignore
+      - name: Push r8-postgres
         run: |
           for t in $PG_TAGS; do
             docker tag r8-postgres:ci "$REG/r8-postgres:$t" && docker push "$REG/r8-postgres:$t"
@@ -136,6 +148,15 @@ jobs:
         run: |
           R8_RUST_IMAGE=r8-scorer-rust:ci R8_PG_IMAGE="$REG/r8-postgres:$PG_TAG" \
           R8_TEST_IMAGE="$REG/r8-tests:$TESTS_TAG" tests/image/scorer_selftest.sh
+      - name: Test - vulnerability gate (no fixable HIGH/CRITICAL)
+        run: tests/image/vuln_scan.sh r8-scorer-rust:ci r8-scorer-rust
+      - name: Upload the scan report and SBOM
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: scan-r8-scorer-rust
+          path: scan-reports/
+          if-no-files-found: ignore
       - name: Push r8-scorer-rust
         run: |
           for t in $TAGS; do
@@ -163,6 +184,15 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Test - vulnerability gate (no fixable HIGH/CRITICAL)
+        run: tests/image/vuln_scan.sh r8-egress:ci r8-egress
+      - name: Upload the scan report and SBOM
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: scan-r8-egress
+          path: scan-reports/
+          if-no-files-found: ignore
       - name: Push r8-egress
         run: |
           for t in $TAGS; do
@@ -193,6 +223,15 @@ jobs:
         run: tests/image/sandbox_offline.sh r8-sandbox:ci
       - name: Test - crate coverage inside the sandbox
         run: tests/image/crate_coverage.sh r8-sandbox:ci
+      - name: Test - vulnerability gate (no fixable HIGH/CRITICAL)
+        run: tests/image/vuln_scan.sh r8-sandbox:ci r8-sandbox
+      - name: Upload the scan report and SBOM
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: scan-r8-sandbox
+          path: scan-reports/
+          if-no-files-found: ignore
       - name: Push r8-sandbox
         run: |
           for t in $TAGS; do
@@ -227,6 +266,15 @@ jobs:
           docker pull "$REG/r8-postgres:$PG_TAG" && docker tag "$REG/r8-postgres:$PG_TAG" "$REG/r8-postgres:17-alpine"
       - name: Test - runner image + doctor (only the key check fails, "R8_TESTS_KEY missing")
         run: tests/image/runner_image.sh r8-runner:ci
+      - name: Test - vulnerability gate (no fixable HIGH/CRITICAL)
+        run: tests/image/vuln_scan.sh r8-runner:ci r8-runner
+      - name: Upload the scan report and SBOM
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: scan-r8-runner
+          path: scan-reports/
+          if-no-files-found: ignore
       - name: Push r8-runner
         run: |
           for t in $TAGS; do

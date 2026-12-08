@@ -57,12 +57,21 @@ on native amd64, tests it, and only then pushes it
 | `ghcr.io/abralock/r8-egress:v1.1.0` | A small allowlist proxy. It is the sandbox's only way out, and only to the LiteLLM host | The runner, one per attempt |
 | `ghcr.io/abralock/r8-scorer-rust:v1.1.0` | Rust 1.100.0 and the same offline crate registry. No JVM, so the "really Rust" check means something | The scorer (checks 1–4) |
 | `ghcr.io/abralock/r8-tests:v1.1.0` | The hidden tests, as one age-encrypted file, and their runner. They are decrypted in memory, with your key, at run time | The scorer (checks 5–9) |
-| `ghcr.io/abralock/r8-postgres:17-alpine` | `postgres:17-alpine` (amd64), re-tagged so every pull comes from one registry | The scorer |
+| `ghcr.io/abralock/r8-postgres:17-alpine` | `postgres:17-alpine` (amd64) with Alpine's security fixes and `su-exec` in place of `gosu` (built from [images/postgres](images/postgres/Dockerfile) on `main`; v1.1.0 is still a plain re-tag) | The scorer |
 | `ghcr.io/abralock/r8-crates:v1.1.0` | The offline crate registry, on its own. Only used to build the sandbox and scorer images; you do not need it on the VM | CI |
 
 The images are kept separate on purpose. If a scanner blocks one of them
 (most likely `r8-tests`, because it holds an encrypted blob), the rest still
 work, and it is easy to see which one was blocked.
+
+### Vulnerability gate
+
+Every image is scanned with Trivy after its tests and **before it is pushed**.
+A HIGH or CRITICAL vulnerability that already has a fix fails the build, so
+nothing fixable reaches ghcr.io or Harbor. Each build uploads the scan report
+and an SBOM (the list of every package) as a workflow artifact, and a weekly
+job re-scans the released images so we know when a rebuild is due. Details:
+[docs/vulnerability-policy.md](docs/vulnerability-policy.md).
 
 ## On the VM
 

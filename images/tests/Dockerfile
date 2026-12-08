@@ -2,6 +2,7 @@
 FROM python:3.12-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends age \
+ && apt-get upgrade -y --no-install-recommends \
  && rm -rf /var/lib/apt/lists/* \
  && pip install --no-cache-dir "psycopg[binary]==3.2.3"
 COPY fixtures/r8_hidden_tests.tar.age /opt/r8/hidden.tar.age

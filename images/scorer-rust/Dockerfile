@@ -8,6 +8,7 @@ FROM ${CRATES_IMAGE} AS crates
 
 FROM rust:1.100.0-slim-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config curl \
+    && apt-get upgrade -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* && ! command -v java
 ENV CARGO_HOME=/usr/local/cargo
 COPY --from=crates /registry /opt/cargo-registry

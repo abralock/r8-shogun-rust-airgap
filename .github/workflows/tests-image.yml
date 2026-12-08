@@ -15,6 +15,8 @@ on:
       - "tests/image/tests_image.sh"
       - "tests/image/hidden_fs_check.sh"
       - "tests/image/layer_scan.sh"
+      - "tests/image/vuln_scan.sh"
+      - ".trivyignore"
       - "tools/ci_tags.sh"
       - ".github/workflows/tests-image.yml"
   workflow_dispatch:
@@ -47,6 +49,15 @@ jobs:
           test "$(docker image inspect -f '{{.Architecture}}' r8-tests:ci)" = amd64
       - name: Test the local image (no key; no plaintext in its filesystem or layers)
         run: tests/image/tests_image.sh r8-tests:ci
+      - name: Test - vulnerability gate (no fixable HIGH/CRITICAL)
+        run: tests/image/vuln_scan.sh r8-tests:ci r8-tests
+      - name: Upload the scan report and SBOM
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: scan-r8-tests
+          path: scan-reports/
+          if-no-files-found: ignore
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io

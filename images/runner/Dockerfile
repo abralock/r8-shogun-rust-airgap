@@ -12,12 +12,14 @@
 # Build from the repo root:
 #   docker build --platform linux/amd64 -f images/runner/Dockerfile -t r8-runner:local .
 
-# The docker CLI only: Docker's static release, pinned and checked. Docker
+# The docker CLI only: Docker's static release, pinned and checked. 29.x is
+# built with a current Go (28.5.2's Go 1.25 standard library had fixable
+# HIGH/CRITICAL CVEs); it needs Docker Engine 25 or newer on the host. Docker
 # publishes no checksum file for these, so the sha256 is the one recorded when
 # the version was pinned.
 FROM debian:bookworm-slim AS dockercli
-ARG DOCKER_VERSION=28.5.2
-ARG DOCKER_SHA256=ea90cfd12e1eeb12aa1c971741adb8bd4ed88e2a574eaac13f5029a1dbc6300d
+ARG DOCKER_VERSION=29.10.1
+ARG DOCKER_SHA256=061642059fa7f2ed9b2f04a327a951cff4249585cf04b2661c2a6539197c9962
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL -o /tmp/docker.tgz \
@@ -29,7 +31,10 @@ RUN curl -fsSL -o /tmp/docker.tgz \
     && docker --version | grep -q "^Docker version ${DOCKER_VERSION},"
 
 FROM python:3.12-slim
-ARG DOCKER_VERSION=28.5.2
+ARG DOCKER_VERSION=29.10.1
+# Debian's security fixes released since the base image (the vulnerability gate
+# fails on any HIGH/CRITICAL finding that has a fix).
+RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*
 COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
 COPY harness /opt/r8/harness
 COPY scorers /opt/r8/scorers

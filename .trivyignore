@@ -1,0 +1,4 @@
+# Accepted vulnerability exceptions for tests/image/vuln_scan.sh.
+# One CVE id per line. Every entry needs a comment above it with:
+#   the image, why it cannot be fixed yet, who accepted it, and a review date.
+# Keep this file empty whenever possible; see docs/vulnerability-policy.md.
